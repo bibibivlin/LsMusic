@@ -279,10 +279,13 @@ class SettingsUiTest {
         switch("mini-player").assertIsOn().performClick()
         compose.onNodeWithText("Offline track").assertDoesNotExist()
         switch("clear-queue-on-play").performScrollTo().assertIsOn().performClick()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("setting-volume-control"))
+        switch("volume-control").assertIsOff().performClick()
         compose.runOnIdle {
             assertTrue(state.preferences.enqueueWhilePlaying)
             assertFalse(state.preferences.miniPlayerEnabled)
             assertFalse(state.preferences.clearQueueOnPlay)
+            assertTrue(state.preferences.volumeControlEnabled)
         }
         screenshot("settings-playback")
         back()
@@ -290,6 +293,8 @@ class SettingsUiTest {
         switch("enqueue-while-playing").assertIsOn()
         switch("mini-player").assertIsOff()
         switch("clear-queue-on-play").performScrollTo().assertIsOff()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("setting-volume-control"))
+        switch("volume-control").assertIsOn()
     }
 
     @Test
@@ -477,6 +482,7 @@ class SettingsUiTest {
                     onEnqueueWhilePlaying = { state = state.copy(preferences = state.preferences.copy(enqueueWhilePlaying = it)) },
                     onMiniPlayerEnabled = { state = state.copy(preferences = state.preferences.copy(miniPlayerEnabled = it)) },
                     onClearQueueOnPlay = { state = state.copy(preferences = state.preferences.copy(clearQueueOnPlay = it)) },
+                    onVolumeControlEnabled = { state = state.copy(preferences = state.preferences.copy(volumeControlEnabled = it)) },
                     onStartSleepTimer = { minutes, finish ->
                         timerRequest = SleepTimerRequest(minutes, finish)
                         state = state.copy(sleepTimer = SleepTimerState(

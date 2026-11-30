@@ -48,6 +48,7 @@ internal fun LazyListScope.playbackSettingsItems(
     onEnqueueWhilePlaying: (Boolean) -> Unit,
     onMiniPlayerEnabled: (Boolean) -> Unit,
     onClearQueueOnPlay: (Boolean) -> Unit,
+    onVolumeControlEnabled: (Boolean) -> Unit,
     onStartSleepTimer: (Int, Boolean) -> Unit,
     onCancelSleepTimer: () -> Unit,
 ) {
@@ -70,6 +71,15 @@ internal fun LazyListScope.playbackSettingsItems(
             stringResource(R.string.clear_queue_on_play), stringResource(R.string.clear_queue_on_play_description),
             preferences.clearQueueOnPlay, onCheckedChange = onClearQueueOnPlay,
             modifier = Modifier.testTag("setting-clear-queue-on-play"),
+        )
+    }
+    item(key = "volume-control", contentType = "switch") {
+        SwitchSettingCard(
+            title = stringResource(R.string.volume_control),
+            description = stringResource(R.string.volume_control_description),
+            checked = preferences.volumeControlEnabled,
+            onCheckedChange = onVolumeControlEnabled,
+            modifier = Modifier.testTag("setting-volume-control"),
         )
     }
     item(key = "sleep-timer", contentType = "timer") {

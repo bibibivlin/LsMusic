@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.os.Bundle
 import android.util.Log
+import android.view.accessibility.AccessibilityManager
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -47,7 +48,9 @@ import com.linxyi.lsmusic.dlna.isPauseRejected
 import com.linxyi.lsmusic.dlna.selectThumbnailArtworkUri
 import com.linxyi.lsmusic.playback.LocalPlaybackService
 import com.linxyi.lsmusic.playback.RemotePlaybackService
+import com.linxyi.lsmusic.playback.RemoteVolumeAdjustment
 import com.linxyi.lsmusic.playback.SleepTimerScheduler
+import com.linxyi.lsmusic.playback.VolumeDirection
 import com.linxyi.lsmusic.listenbrainz.ListenBrainzClient
 import com.linxyi.lsmusic.listenbrainz.ListenBrainzPlaybackObservation
 import com.linxyi.lsmusic.listenbrainz.ListenBrainzPlaybackReport
@@ -265,6 +268,7 @@ internal fun LsMusicUiState.openNowPlayingFromMiniPlayer(): LsMusicUiState =
 class LsMusicViewModel(application: Application) : AndroidViewModel(application) {
     private val dlna = DlnaController(application)
     private val preferenceStore = AppPreferencesStore(application)
+    private val accessibilityManager = application.getSystemService(AccessibilityManager::class.java)
     private val listenBrainzClient = ListenBrainzClient()
     private val embeddedAudioMetadataReader = EmbeddedAudioMetadataReader()
     private val albumArtworkRepository = AlbumArtworkRepository.create(application)
@@ -308,6 +312,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         ),
     )
     val uiState: StateFlow<LsMusicUiState> = _uiState.asStateFlow()
+    private val _playbackVolumeFeedback = MutableStateFlow<PlaybackVolumeFeedback?>(null)
+    internal val playbackVolumeFeedback = _playbackVolumeFeedback.asStateFlow()
+    private var remoteVolumeAdjustment: RemoteVolumeAdjustment? = null
+    private var volumeFeedbackTimeoutJob: Job? = null
     private val _queueAddedEvents = MutableSharedFlow<Int>(
         extraBufferCapacity = 1,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -553,6 +561,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     remotePollJob?.cancel()
                     remotePlaybackMonitor.connectionInterrupted()
                 }
+                if (rendererId != old.selectedRendererId) dismissPlaybackVolume()
                 if (liveServer != null && liveServer != old.rememberedServer) {
                     preferenceStore.saveLastServer(liveServer)
                 }
@@ -800,6 +809,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             }
             val previousSession = _uiState.value.backupSession()
             restoringData = true
+            dismissPlaybackVolume()
             pendingListenRepository.suspendUploadsForImport()
             try {
                 // Stop producers before replacing their stores; never report an old playback with imported credentials.
@@ -891,6 +901,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun applyBackupSession(session: BackupSession, message: Int) {
+        dismissPlaybackVolume()
         unpersistedListens.clear()
         pendingImportListenIds.clear()
         lastFinishedListen = null
@@ -1007,6 +1018,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         if (state.selectedRendererId == id) return
         val device = state.renderers.firstOrNull { it.id == id } ?: return
+        dismissPlaybackVolume()
         cancelFinishingSleepTimer()
         playbackCommandGeneration++
         userSelectedRenderer = true
@@ -1589,6 +1601,69 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     fun setMiniPlayerEnabled(enabled: Boolean) = updatePreferences { it.copy(miniPlayerEnabled = enabled) }
 
     fun setClearQueueOnPlay(enabled: Boolean) = updatePreferences { it.copy(clearQueueOnPlay = enabled) }
+
+    fun setVolumeControlEnabled(enabled: Boolean) {
+        updatePreferences { it.copy(volumeControlEnabled = enabled) }
+        if (!enabled) dismissPlaybackVolume()
+    }
+
+    internal fun adjustRemotePlaybackVolume(direction: VolumeDirection): Boolean {
+        val state = _uiState.value
+        if (!state.preferences.volumeControlEnabled || restoringData || exiting) return false
+        val rendererId = state.selectedRendererId ?: return false
+        if (rendererId == LOCAL_RENDERER_ID) return false
+
+        val adjustment = remoteVolumeAdjustment ?: startRemoteVolumeAdjustment(state, rendererId)
+        adjustment.adjust(direction)
+        return true
+    }
+
+    private fun startRemoteVolumeAdjustment(state: LsMusicUiState, rendererId: String): RemoteVolumeAdjustment {
+        val renderer = state.renderers.firstOrNull { it.id == rendererId }
+            ?: state.rememberedRenderer?.takeIf { it.id == rendererId }
+        val player = renderer?.name?.takeIf(String::isNotBlank)?.let { UiText.Raw(it) }
+        volumeFeedbackTimeoutJob?.cancel()
+        if (_playbackVolumeFeedback.value?.level == null) _playbackVolumeFeedback.value = PlaybackVolumeFeedback(player)
+        return RemoteVolumeAdjustment(
+            scope = viewModelScope,
+            readVolume = { dlna.readRendererVolume(rendererId) },
+            writeVolume = { dlna.setRendererVolume(rendererId, it) },
+            onTargetChanged = { level ->
+                _playbackVolumeFeedback.value = PlaybackVolumeFeedback(player, level = level)
+            },
+            onFinished = { result ->
+                remoteVolumeAdjustment = null
+                showPlaybackVolume(result.fold(
+                    onSuccess = { level -> PlaybackVolumeFeedback(player, level = level) },
+                    onFailure = { failure ->
+                        val error = (failure as? DlnaRequestException)?.error
+                            ?: UiText.Resource(R.string.playback_volume_unavailable)
+                        PlaybackVolumeFeedback(player, error = error)
+                    },
+                ))
+            },
+        ).also { remoteVolumeAdjustment = it }
+    }
+
+    private fun showPlaybackVolume(feedback: PlaybackVolumeFeedback) {
+        _playbackVolumeFeedback.value = feedback
+        volumeFeedbackTimeoutJob?.cancel()
+        volumeFeedbackTimeoutJob = viewModelScope.launch {
+            val timeout = accessibilityManager.getRecommendedTimeoutMillis(
+                VOLUME_FEEDBACK_TIMEOUT_MS,
+                AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS,
+            )
+            delay(timeout.toLong())
+            _playbackVolumeFeedback.value = null
+        }
+    }
+
+    internal fun dismissPlaybackVolume() {
+        remoteVolumeAdjustment?.cancel()
+        remoteVolumeAdjustment = null
+        volumeFeedbackTimeoutJob?.cancel()
+        _playbackVolumeFeedback.value = null
+    }
 
     fun requestSleepTimer(minutes: Int, finishCurrentTrack: Boolean) {
         if (exiting || minutes !in 1..180) return
@@ -2457,6 +2532,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     private fun beginExit() {
         sessionSaveJob?.cancel()
+        dismissPlaybackVolume()
         cancelSleepTimer()
         playbackCommandGeneration++
         val state = _uiState.value
@@ -2621,6 +2697,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         private val BROWSE_RETRY_DELAYS_MS = longArrayOf(400L, 1_400L, 3_000L)
         private const val DEVICE_RETURN_TIMEOUT_MS = 7_000L
         private const val REMOTE_END_GUARD_MS = 3_000L
+        private const val VOLUME_FEEDBACK_TIMEOUT_MS = 4_000
         const val LOCAL_RENDERER_ID = "local-renderer"
         private val LOCAL_RENDERER = DlnaDevice(
             id = LOCAL_RENDERER_ID,

@@ -121,6 +121,7 @@ internal fun SettingsScreen(
     onEnqueueWhilePlaying: (Boolean) -> Unit = {},
     onMiniPlayerEnabled: (Boolean) -> Unit = {},
     onClearQueueOnPlay: (Boolean) -> Unit = {},
+    onVolumeControlEnabled: (Boolean) -> Unit = {},
     onStartSleepTimer: (Int, Boolean) -> Unit = { _, _ -> },
     onCancelSleepTimer: () -> Unit = {},
     onExportData: () -> Unit = {},
@@ -192,7 +193,7 @@ internal fun SettingsScreen(
         if (state.destination == AppDestination.SETTINGS_PLAYBACK) {
             playbackSettingsItems(
                 preferences, state.sleepTimer, onEnqueueWhilePlaying, onMiniPlayerEnabled,
-                onClearQueueOnPlay, onStartSleepTimer, onCancelSleepTimer,
+                onClearQueueOnPlay, onVolumeControlEnabled, onStartSleepTimer, onCancelSleepTimer,
             )
         }
         if (state.destination == AppDestination.SETTINGS_APPEARANCE) {

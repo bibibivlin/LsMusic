@@ -50,6 +50,7 @@ data class AppPreferences(
     val enqueueWhilePlaying: Boolean = false,
     val miniPlayerEnabled: Boolean = true,
     val clearQueueOnPlay: Boolean = true,
+    val volumeControlEnabled: Boolean = false,
     val sleepTimerMinutes: Int = 30,
     val sleepTimerFinishTrack: Boolean = false,
     val lyricsEnabled: Boolean = false,
@@ -185,6 +186,7 @@ class AppPreferencesStore(context: Context) {
         enqueueWhilePlaying = preferences.getBoolean(KEY_ENQUEUE_WHILE_PLAYING, false),
         miniPlayerEnabled = preferences.getBoolean(KEY_MINI_PLAYER_ENABLED, true),
         clearQueueOnPlay = preferences.getBoolean(KEY_CLEAR_QUEUE_ON_PLAY, true),
+        volumeControlEnabled = preferences.getBoolean(KEY_VOLUME_CONTROL_ENABLED, false),
         sleepTimerMinutes = preferences.getInt(KEY_SLEEP_TIMER_MINUTES, 30).coerceIn(1, 180),
         sleepTimerFinishTrack = preferences.getBoolean(KEY_SLEEP_TIMER_FINISH_TRACK, false),
         lyricsEnabled = preferences.getBoolean(KEY_LYRICS_ENABLED, false),
@@ -256,6 +258,7 @@ class AppPreferencesStore(context: Context) {
             .putBoolean(KEY_ENQUEUE_WHILE_PLAYING, value.enqueueWhilePlaying)
             .putBoolean(KEY_MINI_PLAYER_ENABLED, value.miniPlayerEnabled)
             .putBoolean(KEY_CLEAR_QUEUE_ON_PLAY, value.clearQueueOnPlay)
+            .putBoolean(KEY_VOLUME_CONTROL_ENABLED, value.volumeControlEnabled)
             .putInt(KEY_SLEEP_TIMER_MINUTES, value.sleepTimerMinutes.coerceIn(1, 180))
             .putBoolean(KEY_SLEEP_TIMER_FINISH_TRACK, value.sleepTimerFinishTrack)
             .putBoolean(KEY_LYRICS_ENABLED, value.lyricsEnabled)
@@ -324,6 +327,7 @@ class AppPreferencesStore(context: Context) {
         const val KEY_ENQUEUE_WHILE_PLAYING = "enqueue_while_playing"
         const val KEY_MINI_PLAYER_ENABLED = "mini_player_enabled"
         const val KEY_CLEAR_QUEUE_ON_PLAY = "clear_queue_on_play"
+        const val KEY_VOLUME_CONTROL_ENABLED = "volume_control_enabled"
         const val KEY_SLEEP_TIMER_MINUTES = "sleep_timer_minutes"
         const val KEY_SLEEP_TIMER_FINISH_TRACK = "sleep_timer_finish_track"
         const val PREFERENCES_NAME = "ls_music_preferences"

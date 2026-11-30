@@ -31,6 +31,7 @@ class PlaybackPreferencesTest {
         assertEquals(false, loaded.enqueueWhilePlaying)
         assertEquals(true, loaded.miniPlayerEnabled)
         assertEquals(true, loaded.clearQueueOnPlay)
+        assertEquals(false, loaded.volumeControlEnabled)
         assertEquals(30, loaded.sleepTimerMinutes)
         assertEquals(false, loaded.sleepTimerFinishTrack)
     }
@@ -39,6 +40,7 @@ class PlaybackPreferencesTest {
     fun playbackPreferencesSurviveStoreRecreationWithoutPersistingAnActiveTimer() {
         val preferences = AppPreferences(
             enqueueWhilePlaying = true, miniPlayerEnabled = false, clearQueueOnPlay = false,
+            volumeControlEnabled = true,
             sleepTimerMinutes = 75, sleepTimerFinishTrack = true,
         )
         AppPreferencesStore(context).save(preferences)

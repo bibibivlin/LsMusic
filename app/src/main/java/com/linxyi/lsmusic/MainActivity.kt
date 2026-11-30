@@ -9,6 +9,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.linxyi.lsmusic.playback.PlaybackNotificationIntent
+import com.linxyi.lsmusic.playback.VolumeDirection
 import com.linxyi.lsmusic.ui.AppDestination
 import com.linxyi.lsmusic.ui.AppPreferencesStore
 import com.linxyi.lsmusic.ui.ExitStatus
@@ -62,6 +64,7 @@ import com.linxyi.lsmusic.ui.theme.LsMusicTheme
 class MainActivity : ComponentActivity() {
     private val viewModel: LsMusicViewModel by viewModels()
     private var appliedDarkTheme = false
+    private val handledVolumeKeys = mutableSetOf<Int>()
     private val displayManager by lazy { getSystemService(DisplayManager::class.java) }
     private val galleryDisplayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = updateGalleryScreen()
@@ -177,8 +180,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         displayManager.unregisterDisplayListener(galleryDisplayListener)
+        viewModel.dismissPlaybackVolume()
         super.onStop()
     }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val direction = when (keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> VolumeDirection.RAISE
+            KeyEvent.KEYCODE_VOLUME_DOWN -> VolumeDirection.LOWER
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        if (event.repeatCount == 0) handledVolumeKeys.remove(keyCode)
+        if (!event.isCanceled && hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            viewModel.adjustRemotePlaybackVolume(direction)
+        ) {
+            handledVolumeKeys.add(keyCode)
+        }
+        return keyCode in handledVolumeKeys || super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        handledVolumeKeys.remove(keyCode) || super.onKeyUp(keyCode, event)
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
