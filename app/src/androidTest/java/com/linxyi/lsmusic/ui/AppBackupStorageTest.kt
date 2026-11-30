@@ -58,7 +58,8 @@ class AppBackupStorageTest {
             gallerySize = GallerySize.COMPACT, useGridByDefault = false, themeMode = ThemeMode.DARK,
             gallerySizesByScreen = mapOf("1080x2376" to GallerySize.COMPACT, "2076x2152" to GallerySize.LARGE),
             useDynamicColor = false, presetPalette = PresetPalette.ROSE, enqueueWhilePlaying = true,
-            miniPlayerEnabled = false, clearQueueOnPlay = false, sleepTimerMinutes = 75, sleepTimerFinishTrack = true,
+            miniPlayerEnabled = false, clearQueueOnPlay = false, volumeControlEnabled = true,
+            sleepTimerMinutes = 75, sleepTimerFinishTrack = true,
             lyricsEnabled = true, lyricsProviderOrder = com.linxyi.lsmusic.lyrics.LyricsProviderId.entries.reversed(),
             lyricsTranslationMode = com.linxyi.lsmusic.lyrics.LyricsTranslationMode.BILINGUAL,
             lyricsSourceVisible = false, lyricsEffectsEnabled = false, lyricsFontSizeSp = 36,
@@ -74,6 +75,7 @@ class AppBackupStorageTest {
         val session = BackupSession(listOf(QueueItem("occurrence", track)), 0, PlaybackOrder(RepeatMode.ALL, true, setOf("occurrence")))
         val backup = AppBackupCodec.decode(AppBackupCodec.encode(storage.snapshot(session, false)))
         assertNull(backup.secrets)
+        assertEquals(true, backup.preferences["volume_control_enabled"])
         assertFalse(AppBackupCodec.encode(backup).contains(generated))
         preferences.save(AppPreferences(listenBrainzToken = generated.reversed()))
         pending.clear()

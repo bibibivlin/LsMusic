@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -60,6 +61,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -511,6 +513,7 @@ internal fun AppBackHandler(
 @Composable
 fun LsMusicApp(viewModel: LsMusicViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val remoteRendererSelected = state.selectedRendererId?.let { it != LsMusicViewModel.LOCAL_RENDERER_ID } == true
     val darkTheme = resolvesToDarkTheme(
         mode = state.preferences.themeMode,
         systemUsesDarkTheme = isSystemInDarkTheme(),
@@ -571,6 +574,7 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
                 onEnqueueWhilePlaying = viewModel::setEnqueueWhilePlaying,
                 onMiniPlayerEnabled = viewModel::setMiniPlayerEnabled,
                 onClearQueueOnPlay = viewModel::setClearQueueOnPlay,
+                onVolumeControlEnabled = viewModel::setVolumeControlEnabled,
                 onStartSleepTimer = viewModel::requestSleepTimer,
                 onCancelSleepTimer = viewModel::cancelSleepTimer,
                 onQueue = viewModel::addToQueue,
@@ -613,6 +617,16 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
                 onExit = viewModel::exitApp,
                 onExportData = dataBackupActions.export,
                 onImportData = dataBackupActions.import,
+                volumeOverlay = { modifier ->
+                    if (remoteRendererSelected) {
+                        val feedback by viewModel.playbackVolumeFeedback.collectAsStateWithLifecycle()
+                        PlaybackVolumeOverlay(
+                            feedback = feedback,
+                            onAdjust = { viewModel.adjustRemotePlaybackVolume(it) },
+                            modifier = modifier,
+                        )
+                    }
+                },
             )
         }
     }
@@ -672,6 +686,7 @@ internal fun LsMusicContent(
     onEnqueueWhilePlaying: (Boolean) -> Unit = {},
     onMiniPlayerEnabled: (Boolean) -> Unit = {},
     onClearQueueOnPlay: (Boolean) -> Unit = {},
+    onVolumeControlEnabled: (Boolean) -> Unit = {},
     onStartSleepTimer: (Int, Boolean) -> Unit = { _, _ -> },
     onCancelSleepTimer: () -> Unit = {},
     onExportData: () -> Unit = {},
@@ -679,6 +694,7 @@ internal fun LsMusicContent(
     backProgress: () -> Float = { 0f },
     backEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
     contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+    volumeOverlay: @Composable (Modifier) -> Unit = {},
 ) {
     val destinationStateHolder = rememberSaveableStateHolder()
     val libraryState = remember(
@@ -719,10 +735,10 @@ internal fun LsMusicContent(
         val expanded = maxWidth >= 720.dp
         SystemBarAppearance(hasBottomNavigationBar = !expanded)
         val showMiniPlayer = state.preferences.miniPlayerEnabled && state.currentTrack != null && state.destination != AppDestination.NOW_PLAYING
-        val snackbarBottomInset by animateDpAsState(
+        val floatingControlsBottomInset by animateDpAsState(
             targetValue = if (showMiniPlayer) MiniPlayerContentInset else 0.dp,
             animationSpec = tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing),
-            label = "mini-player-snackbar-inset",
+            label = "floating-controls-bottom-inset",
         )
         Row(Modifier.fillMaxSize()) {
             if (expanded) {
@@ -734,7 +750,7 @@ internal fun LsMusicContent(
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbar,
-                        modifier = Modifier.padding(bottom = snackbarBottomInset),
+                        modifier = Modifier.padding(bottom = floatingControlsBottomInset),
                     )
                 },
                 bottomBar = {
@@ -745,11 +761,12 @@ internal fun LsMusicContent(
                 // With a navigation rail, let scrolling pages draw behind the system bar and
                 // apply its inset to their content and floating controls instead.
                 val bottomInset = if (expanded) padding.calculateBottomPadding() else 0.dp
+                val bottomBarInset = if (expanded) 0.dp else padding.calculateBottomPadding()
                 val layoutDirection = LocalLayoutDirection.current
                 Box(Modifier.fillMaxSize().padding(
                     start = padding.calculateStartPadding(layoutDirection),
                     end = padding.calculateEndPadding(layoutDirection),
-                    bottom = if (expanded) 0.dp else padding.calculateBottomPadding(),
+                    bottom = bottomBarInset,
                 ).graphicsLayer {
                     // Read gesture frames in the layer, without recomposing the app or its pages.
                     val progress = backProgress()
@@ -821,6 +838,9 @@ internal fun LsMusicContent(
                                     onSeek = onSeek,
                                     onLoadLyrics = onLoadLyrics,
                                     onRetryLyrics = onRetryLyrics,
+                                    volumeOverlay = { modifier ->
+                                        if (state.destination == AppDestination.NOW_PLAYING) volumeOverlay(modifier)
+                                    },
                                 )
                                 AppDestination.SETTINGS,
                                 AppDestination.SETTINGS_APPEARANCE,
@@ -853,6 +873,7 @@ internal fun LsMusicContent(
                                             onEnqueueWhilePlaying = onEnqueueWhilePlaying,
                                             onMiniPlayerEnabled = onMiniPlayerEnabled,
                                             onClearQueueOnPlay = onClearQueueOnPlay,
+                                            onVolumeControlEnabled = onVolumeControlEnabled,
                                             onStartSleepTimer = onStartSleepTimer,
                                             onCancelSleepTimer = onCancelSleepTimer,
                                             onExportData = onExportData,
@@ -909,6 +930,15 @@ internal fun LsMusicContent(
                                 }
                             }
                         }
+                    }
+                    if (state.destination != AppDestination.NOW_PLAYING) {
+                        val volumeBottomInset = bottomInset + floatingControlsBottomInset
+                        volumeOverlay(
+                            Modifier.align(Alignment.BottomCenter)
+                                .consumeWindowInsets(PaddingValues(bottom = bottomBarInset + volumeBottomInset))
+                                .imePadding()
+                                .padding(bottom = volumeBottomInset),
+                        )
                     }
                 }
             }
@@ -3145,14 +3175,15 @@ internal fun NowPlayingScreen(
     onSeek: (Long) -> Unit,
     onLoadLyrics: () -> Unit,
     onRetryLyrics: () -> Unit,
+    volumeOverlay: @Composable (Modifier) -> Unit = {},
 ) {
     val track = state.currentTrack
     if (track == null) {
-        CenteredStatusLayout(
-            title = stringResource(R.string.nav_now_playing),
-            modifier = modifier,
-        ) {
-            EmptyPanel(Icons.Rounded.Album, stringResource(R.string.no_current_track))
+        Box(modifier.fillMaxSize()) {
+            CenteredStatusLayout(title = stringResource(R.string.nav_now_playing)) {
+                EmptyPanel(Icons.Rounded.Album, stringResource(R.string.no_current_track))
+            }
+            volumeOverlay(Modifier.align(Alignment.BottomCenter))
         }
         return
     }
@@ -3294,6 +3325,7 @@ internal fun NowPlayingScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+                volumeOverlay(Modifier.align(Alignment.BottomCenter).zIndex(2f))
             }
             Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 16.dp))
             Text(

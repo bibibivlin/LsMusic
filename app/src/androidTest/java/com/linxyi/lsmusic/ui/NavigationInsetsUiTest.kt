@@ -29,6 +29,7 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -42,6 +43,8 @@ import com.linxyi.lsmusic.dlna.DlnaDevice
 import com.linxyi.lsmusic.dlna.DlnaDeviceKind
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.listenbrainz.PendingListen
+import com.linxyi.lsmusic.playback.PlaybackVolumeLevel
+import com.linxyi.lsmusic.playback.VolumeDirection
 import com.linxyi.lsmusic.ui.theme.LsMusicTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -262,6 +265,57 @@ class NavigationInsetsUiTest {
         compose.runOnIdle { assertFalse(compose.activity.window.isNavigationBarContrastEnforced) }
     }
 
+    @Test
+    fun volumePanelClearsNavigationAndPlaybackControlsInBothLayouts() {
+        val track = MediaEntry("volume-track", "album", "Volume test track", creator = "Artist", isContainer = false)
+        val feedback = PlaybackVolumeFeedback(UiText.Raw("Living room"), PlaybackVolumeLevel(68, 0..100))
+        var narrow by mutableStateOf(true)
+        var state by mutableStateOf(
+            LsMusicUiState(
+                destination = AppDestination.QUEUE,
+                queue = listOf(QueueItem("volume-queue", track)),
+                currentQueueIndex = 0,
+                durationMs = 240_000,
+            ),
+        )
+        val adjustments = mutableListOf<VolumeDirection>()
+        compose.setContent {
+            Box(if (narrow) Modifier.width(412.dp).fillMaxHeight() else Modifier.fillMaxSize()) {
+                TestApp(state, volumeFeedback = feedback, onAdjustVolume = { adjustments += it })
+            }
+        }
+        val margin = with(compose.density) { 24.dp.toPx() }
+        val panel = compose.onNodeWithTag("playback-volume-feedback")
+
+        for (compact in listOf(true, false)) {
+            compose.runOnIdle {
+                narrow = compact
+                state = state.copy(destination = AppDestination.QUEUE, preferences = AppPreferences(miniPlayerEnabled = true))
+            }
+            val aboveMiniPlayer = miniPlayerBounds().top - panel.fetchSemanticsNode().boundsInRoot.bottom
+            assertTrue("The volume panel must sit just above the mini player", aboveMiniPlayer in 1f..margin)
+            saveReviewFrame(if (compact) "volume-above-mini-player-compact" else "volume-above-mini-player-wide")
+
+            compose.runOnIdle { state = state.copy(preferences = AppPreferences(miniPlayerEnabled = false)) }
+            val navigation = if (compact) {
+                compose.onNodeWithTag("app-navigation-bar").fetchSemanticsNode().boundsInRoot.top
+            } else {
+                navigationTop()
+            }
+            val aboveNavigation = navigation - panel.fetchSemanticsNode().boundsInRoot.bottom
+            assertTrue("The volume panel must stay close to and clear of navigation", aboveNavigation in 1f..margin)
+
+            compose.runOnIdle { state = state.copy(destination = AppDestination.NOW_PLAYING) }
+            val title = compose.onNodeWithText(track.title).fetchSemanticsNode().boundsInRoot
+            assertTrue("The volume panel must clear the full player's title and controls", panel.fetchSemanticsNode().boundsInRoot.bottom < title.top)
+            saveReviewFrame(if (compact) "volume-now-playing-compact" else "volume-now-playing-wide")
+        }
+
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.playback_volume_lower)).performClick()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.playback_volume_raise)).performClick()
+        compose.runOnIdle { assertEquals(listOf(VolumeDirection.LOWER, VolumeDirection.RAISE), adjustments) }
+    }
+
     private fun assertAlbumCanCrossNavigationBoundary() {
         val list = compose.onNodeWithTag("library-directory-entries")
         var crossed = false
@@ -335,7 +389,12 @@ class NavigationInsetsUiTest {
     private fun navigationTop(): Float = compose.onRoot().fetchSemanticsNode().boundsInRoot.bottom - navigationInset()
 
     @Composable
-    private fun TestApp(state: LsMusicUiState, darkTheme: Boolean = isSystemInDarkTheme()) {
+    private fun TestApp(
+        state: LsMusicUiState,
+        darkTheme: Boolean = isSystemInDarkTheme(),
+        volumeFeedback: PlaybackVolumeFeedback? = null,
+        onAdjustVolume: (VolumeDirection) -> Unit = {},
+    ) {
         LsMusicTheme(darkTheme = darkTheme, dynamicColor = false) {
             LsMusicContent(
                 state = state, snackbar = remember { SnackbarHostState() },
@@ -353,6 +412,9 @@ class NavigationInsetsUiTest {
                 onLyricsFontSizeSp = {}, onClearLyricsCache = {}, onListenBrainzEnabled = {},
                 onListenBrainzToken = {}, onListenBrainzMinimumSeconds = {}, onListenBrainzMinimumPercent = {},
                 onRetryPendingListens = {}, onRemovePendingListen = {}, onClearPendingListens = {},
+                volumeOverlay = { modifier ->
+                    PlaybackVolumeOverlay(volumeFeedback, onAdjustVolume, modifier)
+                },
             )
         }
     }
