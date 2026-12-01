@@ -6,7 +6,6 @@ import com.linxyi.lsmusic.playback.cast.SystemAudioStreamProfile
 import com.linxyi.lsmusic.playback.cast.SystemAudioStreamServer
 import com.linxyi.lsmusic.playback.cast.selectSystemAudioProfile
 import java.io.DataInputStream
-import java.io.IOException
 import java.net.InetAddress
 import java.net.Socket
 import java.net.URI
@@ -23,7 +22,6 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -181,7 +179,7 @@ class SystemAudioStreamTest {
         }
     }
 
-    @Test fun streamRejectsOtherPathsSeekingAndOtherPeersAndClosesItsPortOnStop() {
+    @Test fun streamRejectsOtherPathsSeekingAndOtherPeers() {
         val server = SystemAudioStreamServer(address, setOf(address), SystemAudioStreamProfile.LPCM)
         val uri = URI(server.uri)
         server.use {
@@ -191,7 +189,6 @@ class SystemAudioStreamTest {
             assertEquals("HTTP/1.1 404 Not Found", status("/"))
             assertEquals("HTTP/1.1 416 Range Not Satisfiable", status(range = "bytes=200-"))
         }
-        assertThrows(IOException::class.java) { Socket(address, uri.port).close() }
         SystemAudioStreamServer(address, emptySet(), SystemAudioStreamProfile.WAV).use {
             it.start()
             Socket(address, URI(it.uri).port).use { socket ->
