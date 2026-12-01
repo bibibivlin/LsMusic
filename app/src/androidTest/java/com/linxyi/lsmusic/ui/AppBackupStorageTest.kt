@@ -59,6 +59,9 @@ class AppBackupStorageTest {
             gallerySizesByScreen = mapOf("1080x2376" to GallerySize.COMPACT, "2076x2152" to GallerySize.LARGE),
             useDynamicColor = false, presetPalette = PresetPalette.ROSE, enqueueWhilePlaying = true,
             miniPlayerEnabled = false, clearQueueOnPlay = false, volumeControlEnabled = true,
+            systemAudioEnabled = true, systemAudioSourceSelected = true,
+            systemAudioMutePhone = true, systemAudioLowLatency = false,
+            systemAudioFormat = com.linxyi.lsmusic.playback.cast.SystemAudioFormat.WAV,
             sleepTimerMinutes = 75, sleepTimerFinishTrack = true,
             lyricsEnabled = true, lyricsProviderOrder = com.linxyi.lsmusic.lyrics.LyricsProviderId.entries.reversed(),
             lyricsTranslationMode = com.linxyi.lsmusic.lyrics.LyricsTranslationMode.BILINGUAL,
@@ -76,6 +79,10 @@ class AppBackupStorageTest {
         val backup = AppBackupCodec.decode(AppBackupCodec.encode(storage.snapshot(session, false)))
         assertNull(backup.secrets)
         assertEquals(true, backup.preferences["volume_control_enabled"])
+        assertEquals(true, backup.preferences["system_audio_source_selected"])
+        assertEquals("WAV", backup.preferences["system_audio_format"])
+        assertEquals(true, backup.preferences["system_audio_mute_phone"])
+        assertEquals(false, backup.preferences["system_audio_low_latency"])
         assertFalse(AppBackupCodec.encode(backup).contains(generated))
         preferences.save(AppPreferences(listenBrainzToken = generated.reversed()))
         pending.clear()

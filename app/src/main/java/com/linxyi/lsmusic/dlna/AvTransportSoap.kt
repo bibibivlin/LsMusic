@@ -9,15 +9,28 @@ internal object AvTransportSoap {
         RegexOption.IGNORE_CASE,
     )
     private val xmlEntity = Regex("&(amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);")
+    private val formattedFaultCode = Regex("""\bUPnP\s+(\d+)\b""", RegexOption.IGNORE_CASE)
 
     fun isRequestSerializationFailure(message: String): Boolean =
         message.contains("Error writing request message", ignoreCase = true) &&
             message.contains("Can't transform message payload", ignoreCase = true)
 
-    fun isTransitionUnavailable(message: String): Boolean =
-        upnpErrorCodePattern.find(message)?.groupValues?.getOrNull(1)?.toIntOrNull() ==
-            TRANSITION_NOT_AVAILABLE_ERROR_CODE ||
-            message.contains("Transition not available", ignoreCase = true)
+    fun isTransitionUnavailable(message: String): Boolean {
+        val code = upnpErrorCodePattern.find(message) ?: formattedFaultCode.find(message)
+        return if (code != null) code.groupValues[1].toIntOrNull() == TRANSITION_NOT_AVAILABLE_ERROR_CODE
+        else message.contains("Transition not available", ignoreCase = true)
+    }
+
+    fun faultMessage(httpStatus: Int, response: String): String = buildString {
+        append("HTTP ").append(httpStatus)
+        val code = upnpErrorCodePattern.find(response)?.groupValues?.get(1)
+        if (code != null) append(" · UPnP ").append(code)
+        val description = responseValue(response, "errorDescription") ?: responseValue(response, "faultstring")
+        description?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            append(" · ").append(it.take(160))
+            if (it.length > 160) append('…')
+        }
+    }
 
     fun envelope(
         serviceType: String,
