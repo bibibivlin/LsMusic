@@ -90,6 +90,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import com.linxyi.lsmusic.R
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
 
 @Composable
 internal fun SettingsScreen(
@@ -122,6 +123,13 @@ internal fun SettingsScreen(
     onMiniPlayerEnabled: (Boolean) -> Unit = {},
     onClearQueueOnPlay: (Boolean) -> Unit = {},
     onVolumeControlEnabled: (Boolean) -> Unit = {},
+    onSelectSystemAudio: () -> Unit = {},
+    onSystemAudioEnabled: (Boolean) -> Unit = {},
+    onSystemAudioFormat: (SystemAudioFormat) -> Unit = {},
+    onSystemAudioMutePhone: (Boolean) -> Unit = {},
+    onSystemAudioLowLatency: (Boolean) -> Unit = {},
+    onStartSystemAudio: () -> Unit = {},
+    onStopSystemAudio: () -> Unit = {},
     onStartSleepTimer: (Int, Boolean) -> Unit = { _, _ -> },
     onCancelSleepTimer: () -> Unit = {},
     onExportData: () -> Unit = {},
@@ -165,7 +173,12 @@ internal fun SettingsScreen(
                         state = state,
                         onSelectServer = onSelectServer,
                         onSelectRenderer = onSelectRenderer,
+                        onSelectSystemAudio = onSelectSystemAudio,
                     )
+                    if (state.usesSystemAudio) {
+                        Spacer(Modifier.height(12.dp))
+                        SystemAudioCastControls(state, onStartSystemAudio, onStopSystemAudio)
+                    }
                     Spacer(Modifier.height(12.dp))
                     FilledTonalButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) {
                         if (state.isSearching) {
@@ -194,6 +207,7 @@ internal fun SettingsScreen(
             playbackSettingsItems(
                 preferences, state.sleepTimer, onEnqueueWhilePlaying, onMiniPlayerEnabled,
                 onClearQueueOnPlay, onVolumeControlEnabled, onStartSleepTimer, onCancelSleepTimer,
+                onSystemAudioEnabled, onSystemAudioFormat, onSystemAudioMutePhone, onSystemAudioLowLatency, state.systemAudioCast == null,
             )
         }
         if (state.destination == AppDestination.SETTINGS_APPEARANCE) {

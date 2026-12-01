@@ -298,6 +298,44 @@ class SettingsUiTest {
     }
 
     @Test
+    fun systemAudioSwitchAddsSourceWithoutAServerAndRequiresRemoteOutput() {
+        val speaker = DlnaDevice("fixture-speaker", "测试音箱", "", "", DlnaDeviceKind.MEDIA_RENDERER)
+        state = state.copy(renderers = listOf(speaker))
+        render(locale = Locale.SIMPLIFIED_CHINESE)
+        compose.onNodeWithText(text(R.string.music_from)).assertIsNotEnabled()
+        open("playback")
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("setting-system-audio"))
+        InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences(AppPreferencesStore.PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
+            .edit().remove("system_audio_experimental_acknowledged").commit()
+        switch("system-audio").assertIsOff().performClick()
+        compose.onNodeWithText(text(R.string.system_audio_experimental_message)).assertExists()
+        compose.onNodeWithText(text(android.R.string.ok)).performClick()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("setting-system-audio-mute-phone"))
+        switch("system-audio-mute-phone").assertIsOff().performClick().assertIsOn()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("setting-system-audio-low-latency"))
+        switch("system-audio-low-latency").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("WAV"))
+        compose.onNodeWithText("LPCM").assertIsSelected()
+        compose.onNodeWithText("WAV").performClick().assertIsSelected()
+        screenshot("system-audio-formats")
+        back()
+        compose.onNodeWithText(text(R.string.music_from)).performClick()
+        compose.onNodeWithText(text(R.string.system_audio)).performClick()
+        compose.onNodeWithText(text(R.string.system_audio_start)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.play_to)).performClick()
+        compose.onNodeWithText(speaker.name).performClick()
+        compose.onNodeWithText(text(R.string.system_audio_start)).assertIsEnabled()
+        screenshot("system-audio-source")
+        open("playback")
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("setting-system-audio"))
+        switch("system-audio").assertIsOn().performClick()
+        back()
+        compose.onNodeWithText(text(R.string.music_from)).assertIsNotEnabled()
+        compose.onNodeWithText(text(R.string.system_audio_start)).assertDoesNotExist()
+    }
+
+    @Test
     fun sleepTimerValidatesCustomDurationAndOffersFinishTrackAndCancellation() {
         render()
         open("playback")
@@ -461,7 +499,14 @@ class SettingsUiTest {
                     snackbar = remember { SnackbarHostState() },
                     onDestination = { state = state.copy(destination = it) },
                     onOpenNowPlayingFromMiniPlayer = { state = state.copy(destination = AppDestination.NOW_PLAYING) },
-                    onRefresh = {}, onSelectServer = {}, onSelectRenderer = {},
+                    onRefresh = {}, onSelectServer = {}, onSelectRenderer = { state = state.copy(selectedRendererId = it) },
+                    onSelectSystemAudio = { state = state.copy(preferences = state.preferences.copy(systemAudioSourceSelected = true)) },
+                    onSystemAudioEnabled = { state = state.copy(preferences = state.preferences.copy(
+                        systemAudioEnabled = it, systemAudioSourceSelected = it && state.preferences.systemAudioSourceSelected,
+                    )) },
+                    onSystemAudioFormat = { state = state.copy(preferences = state.preferences.copy(systemAudioFormat = it)) },
+                    onSystemAudioMutePhone = { state = state.copy(preferences = state.preferences.copy(systemAudioMutePhone = it)) },
+                    onSystemAudioLowLatency = { state = state.copy(preferences = state.preferences.copy(systemAudioLowLatency = it)) },
                     onOpen = {}, onNavigateTo = {}, onPlay = { libraryPlayClicks++ }, onQueue = {}, onPlayAll = {},
                     onShufflePlay = {}, onQueueAll = {}, onAlbumSort = {},
                     onSaveBrowseViewState = { _, _ -> }, onResolveAlbumArtwork = { _, _ -> },
