@@ -64,6 +64,29 @@
     <string name="open">打开</string>
     <string name="play_now">立即播放</string>
     <string name="music_from">音乐来自</string>
+    <string name="system_audio">系统音频</string>
+    <string name="system_audio_cast">投送系统音频</string>
+    <string name="system_audio_description">在“音乐来自”中添加“系统音频”，将允许捕获的应用媒体声和游戏声投送到音箱。</string>
+    <string name="system_audio_format">无损投送格式</string>
+    <string name="system_audio_mute_phone">投送时静音手机</string>
+    <string name="system_audio_low_latency">低延迟模式</string>
+    <string name="system_audio_low_latency_hint">兼容的播放器使用 256 kbps AAC 直播，延迟因设备和网络而异。关闭后使用无损音频。</string>
+    <string name="system_audio_mute_phone_hint">暂时静音手机媒体音量，结束投送时恢复。投送过程中也可以切换。</string>
+    <string name="system_audio_ready_muted">同意系统共享授权后，在其他应用播放音频。投送期间会静音手机媒体音量。</string>
+    <string name="system_audio_mute_unavailable">系统未允许调整手机媒体静音状态。请使用手机音量键调整。</string>
+    <string name="system_audio_format_hint">使用无损投送时，优先采用所选的 48 kHz 立体声格式。播放器只支持另一种时会自动切换。</string>
+    <string name="system_audio_format_unsupported">此播放器未声明支持 48 kHz 立体声的 LPCM 或 WAV。请选择其他播放设备。</string>
+    <string name="system_audio_ready">开始投送并同意系统共享授权后，在其他应用播放音频。手机仍可同时出声。</string>
+    <string name="system_audio_choose_renderer">请在“播放到”中选择在线的 DLNA 播放器。</string>
+    <string name="system_audio_awaiting_consent">正在等待系统共享授权…</string>
+    <string name="system_audio_connecting">正在连接播放器…</string>
+    <string name="system_audio_casting">正在向“%1$s”投送系统音频，播放器缓冲后开始出声。</string>
+    <string name="system_audio_start">开始投送</string>
+    <string name="system_audio_stop">停止投送</string>
+    <string name="system_audio_permission_denied">投送其他应用的声音需要录音权限和系统共享授权。可在系统设置中允许录音后重试。</string>
+    <string name="system_audio_capture_failed">无法开始或继续共享音频。请检查录音权限，然后重新开始投送。</string>
+    <string name="system_audio_renderer_timeout">播放器已停止接收音频。请检查连接。也可以关闭低延迟模式后重试。</string>
+    <string name="system_audio_wav_finished">播放器已收到本次 WAV 流的全部音频。可重新开始投送以继续。</string>
     <string name="play_to">播放到</string>
     <string name="last_used_library">上次使用的媒体库</string>
     <string name="last_used_player">上次使用的播放设备</string>
@@ -354,4 +377,6 @@
     <string name="backup_recovery_required">导入和原数据恢复均未能完成。为保护现有数据，播放与上传已暂停。请释放设备存储空间后重试恢复；下次启动应用时也会自动尝试恢复。</string>
     <string name="backup_retry_recovery">重试恢复</string>
     <string name="backup_recovery_success">原有数据已恢复，当前保持停止播放。</string>
+    <string name="system_audio_experimental_title">实验性功能</string>
+    <string name="system_audio_experimental_message">系统音频投送是实验性功能，播放时可能有较大的音频延迟。</string>
 </resources>

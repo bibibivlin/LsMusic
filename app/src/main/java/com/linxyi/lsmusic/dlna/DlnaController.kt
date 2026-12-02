@@ -29,6 +29,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import com.linxyi.lsmusic.listenbrainz.MusicBrainzMetadataParser
 import com.linxyi.lsmusic.R
 import com.linxyi.lsmusic.playback.PlaybackVolumeLevel
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
+import com.linxyi.lsmusic.playback.cast.SystemAudioStreamProfile
+import com.linxyi.lsmusic.playback.cast.selectSystemAudioProfile
 import com.linxyi.lsmusic.ui.UiText
 import org.jupnp.UpnpService
 import org.jupnp.controlpoint.ActionCallback
@@ -48,11 +51,14 @@ import org.jupnp.transport.RouterException
 import java.io.IOException
 import java.net.URI
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+internal data class DlnaStreamRoute(val localAddress: InetAddress, val rendererHost: String)
 
 class DlnaController(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
@@ -433,6 +439,44 @@ class DlnaController(context: Context) : AutoCloseable {
         connectionLost = response == null && isMissingUpnpResponse(detail),
     )
 
+    internal fun streamRoute(rendererId: String): DlnaStreamRoute? {
+        val identity = devices[rendererId]?.identity ?: return null
+        val address = identity.discoveredOnLocalAddress?.takeUnless { it.isAnyLocalAddress } ?: return null
+        return DlnaStreamRoute(address, identity.descriptorURL.host)
+    }
+
+    internal suspend fun systemAudioProfile(rendererId: String, preferred: SystemAudioFormat, lowLatency: Boolean = true): SystemAudioStreamProfile? {
+        val renderer = devices[rendererId]
+        val upnp = service
+        val manager = renderer?.findService(CONNECTION_MANAGER)
+        val sink = if (upnp != null && renderer != null && manager != null) {
+            try {
+                executeRendererAction(upnp, renderer, manager, "GetProtocolInfo", "Sink", inputs = emptyMap())["Sink"]
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null // Older renderers sometimes omit or reject this optional preflight.
+            }
+        } else null
+        return selectSystemAudioProfile(preferred, sink, lowLatency = lowLatency)
+    }
+
+    internal fun playLiveAudio(
+        rendererId: String,
+        uri: String,
+        format: SystemAudioStreamProfile,
+        isCurrent: () -> Boolean,
+        onPlaying: () -> Unit = {},
+        onError: (UiText) -> Unit,
+    ) {
+        val stream = MediaEntry(
+            id = "system-audio", parentId = "0", title = appContext.getString(R.string.system_audio),
+            resourceUri = uri, protocolInfo = "http-get:*:${format.mimeType}:${format.contentFeatures}", isContainer = false,
+        )
+        // Use music-track metadata for live audio.
+        setTrack(rendererId, stream, playImmediately = true, onComplete = onPlaying, onError = onError, isCurrent = isCurrent)
+    }
+
     fun setTrack(
         rendererId: String,
         track: MediaEntry,
@@ -499,7 +543,7 @@ class DlnaController(context: Context) : AutoCloseable {
             )
             return
         }
-        Log.i(TAG, "Sending SetAVTransportURI to $rendererId: uri=$uri")
+        Log.i(TAG, "Sending SetAVTransportURI to $rendererId")
         execute(rendererId, "AVTransport", "SetAVTransportURI", mapOf(
             "InstanceID" to 0,
             "CurrentURI" to uri,
@@ -988,14 +1032,19 @@ class DlnaController(context: Context) : AutoCloseable {
             connection.setFixedLengthStreamingMode(payload.size)
             connection.outputStream.use { it.write(payload) }
             val responseCode = connection.responseCode
-            val response = (if (responseCode in 200..299) connection.inputStream else connection.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                .orEmpty()
             if (responseCode !in 200..299) {
-                error("HTTP $responseCode${response.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}")
+                val fault = connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                    buildString {
+                        while (length < 8192) {
+                            val char = reader.read()
+                            if (char == -1) break
+                            append(char.toChar())
+                        }
+                    }
+                }.orEmpty()
+                error(AvTransportSoap.faultMessage(responseCode, fault))
             }
-            response
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             connection.disconnect()
         }
@@ -1182,6 +1231,7 @@ class DlnaController(context: Context) : AutoCloseable {
     companion object {
         private val CONTENT_DIRECTORY = UDAServiceType("ContentDirectory")
         private val AV_TRANSPORT = UDAServiceType("AVTransport")
+        private val CONNECTION_MANAGER = UDAServiceType("ConnectionManager")
         private val RENDERING_CONTROL = UDAServiceType("RenderingControl")
         private val masterVolumeInputs = mapOf("InstanceID" to "0", "Channel" to "Master")
         private val SEARCH_INTERVALS_MS = longArrayOf(0L, 800L, 1_600L)

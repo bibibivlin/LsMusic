@@ -58,6 +58,34 @@ class PlaybackIntegrationTest {
     }
 
     @Test
+    fun systemAudioSourceStopsLocalPlaybackPreservesQueueAndRequiresRemoteRenderer() = withPlayback { scenario, vm, track ->
+        scenario.onActivity {
+            vm.selectRenderer(LsMusicViewModel.LOCAL_RENDERER_ID)
+            vm.playNow(track)
+        }
+        waitFor { vm.uiState.value.playbackState == RemotePlaybackState.PLAYING && vm.uiState.value.positionMs > 0 }
+        val original = vm.uiState.value
+        scenario.onActivity {
+            vm.setSystemAudioEnabled(true)
+            assertEquals(track, vm.uiState.value.currentTrack)
+            vm.selectSystemAudioSource()
+            val live = vm.uiState.value
+            assertTrue(live.usesSystemAudio)
+            assertNull(vm.requestSystemAudioConsent())
+            assertNull(live.currentTrack)
+            assertNull(live.systemAudioCast)
+            assertEquals(RemotePlaybackState.STOPPED, live.playbackState)
+            assertEquals(original.queue, live.queue)
+            assertEquals(original.currentQueueIndex, live.currentQueueIndex)
+            vm.playQueueItem(requireNotNull(original.currentQueueItem).queueId)
+            assertFalse(vm.uiState.value.usesSystemAudio)
+            vm.setSystemAudioEnabled(false)
+        }
+        waitFor { vm.uiState.value.playbackState == RemotePlaybackState.PLAYING && vm.uiState.value.positionMs > 0 }
+        assertEquals(original.queue, vm.uiState.value.queue)
+    }
+
+    @Test
     fun localSeekKeepsItsPositionThroughPauseAndResume() = withPlayback { scenario, vm, track ->
         scenario.onActivity {
             vm.setClearQueueOnPlay(true)

@@ -48,6 +48,18 @@ class AvTransportSoapTest {
     }
 
     @Test
+    fun rawFaultDisplaysOnlyTheBoundedDeviceErrorAndPreservesTransitionCodes() {
+        val body = "<s:Fault><detail><e:errorCode>501</e:errorCode>" +
+            "<e:errorDescription>Radio &amp; provider\n   failed</e:errorDescription></detail></s:Fault>"
+        assertEquals("HTTP 500 · UPnP 501 · Radio & provider failed", AvTransportSoap.faultMessage(500, body))
+        assertFalse(AvTransportSoap.isTransitionUnavailable(AvTransportSoap.faultMessage(500, body)))
+        assertFalse(AvTransportSoap.isTransitionUnavailable("HTTP 500 · UPnP 501 · Transition not available"))
+        assertTrue(AvTransportSoap.isTransitionUnavailable(AvTransportSoap.faultMessage(500, "<errorCode>701</errorCode>")))
+        assertEquals("HTTP 503", AvTransportSoap.faultMessage(503, "<html>Service unavailable</html>"))
+        assertTrue(AvTransportSoap.faultMessage(500, body.replace("failed", "x".repeat(1000))).length < 200)
+    }
+
+    @Test
     fun envelope_usesDiscoveredServiceTypeAndEscapesArguments() {
         val envelope = AvTransportSoap.envelope(
             serviceType = "urn:schemas-upnp-org:service:AVTransport:2",
