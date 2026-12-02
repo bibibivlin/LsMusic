@@ -244,6 +244,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linxyi.lsmusic.R
 import com.linxyi.lsmusic.dlna.DlnaDevice
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.dlna.RemotePlaybackState
 import com.linxyi.lsmusic.dlna.DlnaDeviceKind
@@ -487,7 +488,7 @@ internal fun AppBackHandler(
     PredictiveBackHandler(
         enabled = state.exitStatus != ExitStatus.IDLE || playerReturnDestination != null ||
             state.destination.settingsParent != null ||
-            (state.destination == AppDestination.LIBRARY && state.path.size > 1),
+            (state.destination == AppDestination.LIBRARY && !state.usesSystemAudio && state.path.size > 1),
     ) { events ->
         try {
             events.collect { event ->
@@ -556,6 +557,7 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
             viewModel::importData, viewModel::dismissDataBackup,
             viewModel::retryDataRecovery,
         )
+        val startSystemAudioCast = rememberStartSystemAudioCast(viewModel, state.systemAudioCast)
         key(state.dataImportGeneration) {
             LsMusicContent(
                 state = state,
@@ -567,6 +569,13 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
                 onRefresh = viewModel::refreshDevices,
                 onSelectServer = viewModel::selectServer,
                 onSelectRenderer = viewModel::selectRenderer,
+                onSelectSystemAudio = viewModel::selectSystemAudioSource,
+                onSystemAudioEnabled = viewModel::setSystemAudioEnabled,
+                onSystemAudioFormat = viewModel::setSystemAudioFormat,
+                onSystemAudioMutePhone = viewModel::setSystemAudioMutePhone,
+                onSystemAudioLowLatency = viewModel::setSystemAudioLowLatency,
+                onStartSystemAudio = startSystemAudioCast,
+                onStopSystemAudio = viewModel::stopSystemAudio,
                 onOpen = viewModel::open,
                 onNavigateTo = viewModel::navigateTo,
                 onPlay = viewModel::playNow,
@@ -687,6 +696,13 @@ internal fun LsMusicContent(
     onMiniPlayerEnabled: (Boolean) -> Unit = {},
     onClearQueueOnPlay: (Boolean) -> Unit = {},
     onVolumeControlEnabled: (Boolean) -> Unit = {},
+    onSelectSystemAudio: () -> Unit = {},
+    onSystemAudioEnabled: (Boolean) -> Unit = {},
+    onSystemAudioFormat: (SystemAudioFormat) -> Unit = {},
+    onSystemAudioMutePhone: (Boolean) -> Unit = {},
+    onSystemAudioLowLatency: (Boolean) -> Unit = {},
+    onStartSystemAudio: () -> Unit = {},
+    onStopSystemAudio: () -> Unit = {},
     onStartSleepTimer: (Int, Boolean) -> Unit = { _, _ -> },
     onCancelSleepTimer: () -> Unit = {},
     onExportData: () -> Unit = {},
@@ -803,6 +819,11 @@ internal fun LsMusicContent(
                             }
                         }
                         destinationStateHolder.SaveableStateProvider(destination.navigationDestination.name) {
+                            if (state.usesSystemAudio && (destination == AppDestination.LIBRARY || destination == AppDestination.NOW_PLAYING)) {
+                                SystemAudioScreen(state, onSelectServer, onSelectRenderer, onSelectSystemAudio,
+                                    onStartSystemAudio, onStopSystemAudio, bottomContentPadding)
+                                return@SaveableStateProvider
+                            }
                             when (destination) {
                                 AppDestination.LIBRARY -> LibraryScreen(
                                     libraryState,
@@ -865,6 +886,13 @@ internal fun LsMusicContent(
                                             onRefresh = onRefresh,
                                             onSelectServer = onSelectServer,
                                             onSelectRenderer = onSelectRenderer,
+                                            onSelectSystemAudio = onSelectSystemAudio,
+                                            onSystemAudioEnabled = onSystemAudioEnabled,
+                                            onSystemAudioFormat = onSystemAudioFormat,
+                                            onSystemAudioMutePhone = onSystemAudioMutePhone,
+                                            onSystemAudioLowLatency = onSystemAudioLowLatency,
+                                            onStartSystemAudio = onStartSystemAudio,
+                                            onStopSystemAudio = onStopSystemAudio,
                                             onGallerySize = onGallerySize,
                                             onDefaultGridLayout = onDefaultGridLayout,
                                             onThemeMode = onThemeMode,
@@ -931,7 +959,7 @@ internal fun LsMusicContent(
                             }
                         }
                     }
-                    if (state.destination != AppDestination.NOW_PLAYING) {
+                    if (state.destination != AppDestination.NOW_PLAYING || state.usesSystemAudio) {
                         val volumeBottomInset = bottomInset + floatingControlsBottomInset
                         volumeOverlay(
                             Modifier.align(Alignment.BottomCenter)
@@ -2602,6 +2630,7 @@ internal fun DeviceStrip(
     state: LsMusicUiState,
     onSelectServer: (String) -> Unit,
     onSelectRenderer: (String) -> Unit,
+    onSelectSystemAudio: () -> Unit = {},
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -2622,6 +2651,8 @@ internal fun DeviceStrip(
                 isSearching = state.isSearching,
                 emptyLabel = stringResource(R.string.no_library_found),
                 onSelected = onSelectServer,
+                systemAudioSelected = state.usesSystemAudio.takeIf { state.preferences.systemAudioEnabled },
+                onSelectSystemAudio = onSelectSystemAudio,
             )
             DevicePicker(
                 modifier = Modifier.weight(1f),
@@ -2651,11 +2682,14 @@ private fun DevicePicker(
     emptyLabel: String,
     onSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
+    systemAudioSelected: Boolean? = null,
+    onSelectSystemAudio: () -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = devices.firstOrNull { it.id == selectedId }
     val rememberedSelection = rememberedDevice?.takeIf { it.id == selectedId }
     val selectedName = when {
+        systemAudioSelected == true -> stringResource(R.string.system_audio)
         selected?.id == LsMusicViewModel.LOCAL_RENDERER_ID -> stringResource(R.string.local_player_name)
         !selected?.name.isNullOrBlank() -> selected?.name
         rememberedSelection?.id == LsMusicViewModel.LOCAL_RENDERER_ID -> stringResource(R.string.local_player_name)
@@ -2664,13 +2698,13 @@ private fun DevicePicker(
         else -> emptyLabel
     }
     val connectionStatus = when {
-        selected != null || rememberedSelection == null -> null
+        systemAudioSelected == true || selected != null || rememberedSelection == null -> null
         isSearching -> stringResource(R.string.connecting)
         else -> stringResource(R.string.currently_unavailable)
     }
     Box(modifier) {
         Surface(
-            modifier = Modifier.fillMaxWidth().clickable(enabled = devices.isNotEmpty()) { expanded = true },
+            modifier = Modifier.fillMaxWidth().clickable(enabled = devices.isNotEmpty() || systemAudioSelected != null) { expanded = true },
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = .7f),
         ) {
@@ -2694,6 +2728,12 @@ private fun DevicePicker(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (systemAudioSelected != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.system_audio)) },
+                    onClick = { expanded = false; onSelectSystemAudio() },
+                )
+            }
             devices.forEach { device ->
                 DropdownMenuItem(
                     text = {

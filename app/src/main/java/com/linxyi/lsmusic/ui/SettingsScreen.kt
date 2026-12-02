@@ -90,6 +90,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import com.linxyi.lsmusic.R
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
 
 @Composable
 internal fun SettingsScreen(
@@ -122,6 +123,13 @@ internal fun SettingsScreen(
     onMiniPlayerEnabled: (Boolean) -> Unit = {},
     onClearQueueOnPlay: (Boolean) -> Unit = {},
     onVolumeControlEnabled: (Boolean) -> Unit = {},
+    onSelectSystemAudio: () -> Unit = {},
+    onSystemAudioEnabled: (Boolean) -> Unit = {},
+    onSystemAudioFormat: (SystemAudioFormat) -> Unit = {},
+    onSystemAudioMutePhone: (Boolean) -> Unit = {},
+    onSystemAudioLowLatency: (Boolean) -> Unit = {},
+    onStartSystemAudio: () -> Unit = {},
+    onStopSystemAudio: () -> Unit = {},
     onStartSleepTimer: (Int, Boolean) -> Unit = { _, _ -> },
     onCancelSleepTimer: () -> Unit = {},
     onExportData: () -> Unit = {},
@@ -165,7 +173,12 @@ internal fun SettingsScreen(
                         state = state,
                         onSelectServer = onSelectServer,
                         onSelectRenderer = onSelectRenderer,
+                        onSelectSystemAudio = onSelectSystemAudio,
                     )
+                    if (state.usesSystemAudio) {
+                        Spacer(Modifier.height(12.dp))
+                        SystemAudioCastControls(state, onStartSystemAudio, onStopSystemAudio)
+                    }
                     Spacer(Modifier.height(12.dp))
                     FilledTonalButton(onClick = onRefresh, modifier = Modifier.fillMaxWidth()) {
                         if (state.isSearching) {
@@ -194,6 +207,7 @@ internal fun SettingsScreen(
             playbackSettingsItems(
                 preferences, state.sleepTimer, onEnqueueWhilePlaying, onMiniPlayerEnabled,
                 onClearQueueOnPlay, onVolumeControlEnabled, onStartSleepTimer, onCancelSleepTimer,
+                onSystemAudioEnabled, onSystemAudioFormat, onSystemAudioMutePhone, onSystemAudioLowLatency, state.systemAudioCast == null,
             )
         }
         if (state.destination == AppDestination.SETTINGS_APPEARANCE) {
@@ -638,56 +652,6 @@ private fun LyricsProviderOrderSetting(
                     Text(provider.displayName(), modifier = Modifier.weight(1f))
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun SettingCard(
-    title: String,
-    description: String,
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Column(Modifier.padding(18.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Spacer(Modifier.height(4.dp))
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.height(14.dp))
-            content()
-        }
-    }
-}
-
-@Composable
-internal fun SwitchSettingCard(
-    title: String,
-    description: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(4.dp))
-                Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Spacer(Modifier.width(16.dp))
-            Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
         }
     }
 }
