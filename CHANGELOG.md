@@ -2,6 +2,18 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/)。用户可见的主要变化记录在此文件中。
 
+## [1.7.0] - 2026-12-03
+
+### Added
+
+- 支持将允许捕获的手机系统音频投送到 DLNA 播放器，可选择低延迟或无损模式，并可在投送时静音手机。
+- 支持使用手机音量键和屏幕浮层调节兼容的远程播放设备音量，默认关闭。
+
+### Changed
+
+- 播放进度显示更加平滑，并将系统音频相关选项归组到播放设置中。
+- 更新 Compose、Material 3、jUPnP 和构建工具依赖。
+
 ## [1.6.0] - 2026-11-16
 
 ### Changed
@@ -89,3 +101,4 @@
 [1.4.0]: https://github.com/bibibivlin/LsMusic/releases/tag/v1.4.0
 [1.5.0]: https://github.com/bibibivlin/LsMusic/releases/tag/v1.5.0
 [1.6.0]: https://github.com/bibibivlin/LsMusic/releases/tag/v1.6.0
+[1.7.0]: https://github.com/bibibivlin/LsMusic/releases/tag/v1.7.0
