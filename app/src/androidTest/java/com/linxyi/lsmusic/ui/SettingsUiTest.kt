@@ -3,6 +3,7 @@ package com.linxyi.lsmusic.ui
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import android.graphics.Bitmap
 import android.content.res.Configuration
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -330,9 +331,72 @@ class SettingsUiTest {
         open("playback")
         compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("setting-system-audio"))
         switch("system-audio").assertIsOn().performClick()
+        switch("system-audio-low-latency").assertDoesNotExist()
+        switch("system-audio-mute-phone").assertDoesNotExist()
+        compose.onNodeWithText("WAV").assertDoesNotExist()
+        switch("system-audio").assertIsOff().performClick()
+        switch("system-audio-low-latency").performScrollTo().assertIsOff()
+        switch("system-audio-mute-phone").performScrollTo().assertIsOn()
+        compose.onNodeWithText("WAV").performScrollTo().assertIsSelected()
+        switch("system-audio").performScrollTo().performClick()
         back()
         compose.onNodeWithText(text(R.string.music_from)).assertIsNotEnabled()
         compose.onNodeWithText(text(R.string.system_audio_start)).assertDoesNotExist()
+    }
+
+    @Test
+    fun systemAudioGroupKeepsItsParentAnchoredAndMovesFollowingSettingsThroughReversals() {
+        state = state.copy(destination = AppDestination.SETTINGS_PLAYBACK)
+        render(fontScale = 1f, locale = Locale.SIMPLIFIED_CHINESE, darkTheme = false, dynamicColor = true)
+        val list = compose.onNodeWithTag("settings-list")
+        list.performScrollToIndex(5)
+        val parent = compose.onNodeWithTag("setting-system-audio")
+        val timer = compose.onNodeWithTag("sleep-timer-status")
+        val navigation = compose.onNodeWithTag("navigation-SETTINGS")
+        val parentBounds = parent.fetchSemanticsNode().boundsInRoot
+        val closedTimerTop = timer.fetchSemanticsNode().positionInRoot.y
+        val navigationBounds = navigation.fetchSemanticsNode().boundsInRoot
+        screenshot("system-audio-collapsed")
+
+        compose.mainClock.autoAdvance = false
+        fun setExpanded(expanded: Boolean) {
+            compose.runOnIdle {
+                state = state.copy(preferences = state.preferences.copy(systemAudioEnabled = expanded))
+            }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        fun advanceAndMeasureTimer(): Float {
+            compose.mainClock.advanceTimeBy(64L)
+            assertEquals(parentBounds, parent.fetchSemanticsNode().boundsInRoot)
+            assertEquals(navigationBounds, navigation.fetchSemanticsNode().boundsInRoot)
+            return timer.fetchSemanticsNode().positionInRoot.y
+        }
+
+        setExpanded(true)
+        val openingTimerTop = advanceAndMeasureTimer()
+        assertTrue(openingTimerTop > closedTimerTop)
+        setExpanded(false)
+        val closingTimerTop = advanceAndMeasureTimer()
+        assertTrue(closingTimerTop > closedTimerTop && closingTimerTop < openingTimerTop)
+        switch("system-audio-low-latency").assertDoesNotExist()
+        setExpanded(true)
+        assertTrue(advanceAndMeasureTimer() > closingTimerTop)
+        compose.mainClock.advanceTimeBy(500L)
+        compose.mainClock.autoAdvance = true
+
+        val cards = listOf("system-audio", "system-audio-low-latency", "system-audio-mute-phone", "system-audio-format")
+            .map { compose.onNodeWithTag("setting-$it").getUnclippedBoundsInRoot() }
+        val switches = listOf("system-audio", "system-audio-low-latency", "system-audio-mute-phone")
+            .map { switch(it).getUnclippedBoundsInRoot() }
+        cards.zipWithNext().forEach { (above, below) ->
+            assertEquals(above.left, below.left)
+            assertEquals(above.right, below.right)
+            assertEquals(2f, (below.top - above.bottom).value, 0.5f)
+        }
+        switches.zipWithNext().forEach { (above, below) -> assertEquals(above.right, below.right) }
+        screenshot("system-audio-expanded")
+        switch("system-audio").performClick()
+        assertEquals(closedTimerTop, timer.fetchSemanticsNode().positionInRoot.y, 1f)
     }
 
     @Test
@@ -375,13 +439,17 @@ class SettingsUiTest {
 
     @Test
     fun playbackSettingsRemainReachableInChineseWithLargeFont() {
-        render(fontScale = 1.5f, locale = Locale.SIMPLIFIED_CHINESE)
+        state = state.copy(preferences = state.preferences.copy(systemAudioEnabled = true))
+        render(fontScale = 1.5f, locale = Locale.SIMPLIFIED_CHINESE, darkTheme = true)
         open("playback")
         assertEquals("迷你播放器", text(R.string.mini_player))
         switch("enqueue-while-playing").performScrollTo().assertIsOff()
         screenshot("settings-playback-chinese-large-font")
         switch("mini-player").performScrollTo().assertIsOn()
         switch("clear-queue-on-play").performScrollTo().assertIsOn()
+        compose.onNodeWithTag("settings-list").performScrollToNode(hasText("WAV"))
+        compose.onNodeWithText("WAV").performScrollTo().assertIsEnabled()
+        screenshot("system-audio-chinese-large-font-dark")
         compose.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("sleep-timer-start"))
         compose.onNodeWithTag("sleep-timer-finish-track").performScrollTo().assertIsOff()
         compose.onNodeWithTag("sleep-timer-start").performScrollTo().assertIsDisplayed().assertIsEnabled()
@@ -479,7 +547,12 @@ class SettingsUiTest {
 
     private fun text(id: Int): String = resourceContext.getString(id)
 
-    private fun render(fontScale: Float? = null, locale: Locale? = null) {
+    private fun render(
+        fontScale: Float? = null,
+        locale: Locale? = null,
+        darkTheme: Boolean? = null,
+        dynamicColor: Boolean = false,
+    ) {
         if (locale != null) {
             resourceContext = resourceContext.createConfigurationContext(
                 Configuration(resourceContext.resources.configuration).apply { setLocale(locale) },
@@ -492,7 +565,7 @@ class SettingsUiTest {
                 LocalConfiguration provides resourceContext.resources.configuration,
                 LocalDensity provides Density(density.density, fontScale ?: density.fontScale),
             ) {
-            LsMusicTheme(dynamicColor = false) {
+            LsMusicTheme(darkTheme = darkTheme ?: isSystemInDarkTheme(), dynamicColor = dynamicColor) {
                 ExitProgressDialog(state.exitStatus, state.exitError) {}
                 LsMusicContent(
                     state = state,

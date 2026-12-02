@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -88,7 +89,7 @@ internal fun LazyListScope.playbackSettingsItems(
             modifier = Modifier.testTag("setting-volume-control"),
         )
     }
-    item(key = "system-audio", contentType = "switch") {
+    item(key = "system-audio", contentType = "expandable-settings-group") {
         val context = LocalContext.current
         val settings = context.getSharedPreferences(AppPreferencesStore.PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
         var showNotice by rememberSaveable { mutableStateOf(false) }
@@ -107,43 +108,45 @@ internal fun LazyListScope.playbackSettingsItems(
                 dismissButton = { TextButton(onClick = { showNotice = false }) { Text(stringResource(android.R.string.cancel)) } },
             )
         }
-        SwitchSettingCard(
+        ExpandableSettingsGroup(
             title = stringResource(R.string.system_audio_cast),
             description = stringResource(R.string.system_audio_description),
-            checked = preferences.systemAudioEnabled,
-            onCheckedChange = { enabled ->
+            expanded = preferences.systemAudioEnabled,
+            onExpandedChange = { enabled ->
                 if (enabled && !settings.getBoolean("system_audio_experimental_acknowledged", false)) showNotice = true
                 else onSystemAudioEnabled(enabled)
             },
-            modifier = Modifier.testTag("setting-system-audio"),
-        )
-    }
-    if (preferences.systemAudioEnabled) {
-        item(key = "system-audio-low-latency", contentType = "switch") {
+            parentModifier = Modifier.testTag("setting-system-audio"),
+        ) { enabled, middleShape, lastShape ->
             SwitchSettingCard(
                 title = stringResource(R.string.system_audio_low_latency),
                 description = stringResource(R.string.system_audio_low_latency_hint),
                 checked = preferences.systemAudioLowLatency, onCheckedChange = onSystemAudioLowLatency,
-                enabled = canChangeFormat, modifier = Modifier.testTag("setting-system-audio-low-latency"),
+                enabled = enabled && canChangeFormat,
+                modifier = Modifier.testTag("setting-system-audio-low-latency"),
+                shape = middleShape,
             )
-        }
-        item(key = "system-audio-mute-phone", contentType = "switch") {
             SwitchSettingCard(
                 title = stringResource(R.string.system_audio_mute_phone),
                 description = stringResource(R.string.system_audio_mute_phone_hint),
                 checked = preferences.systemAudioMutePhone,
                 onCheckedChange = onSystemAudioMutePhone,
                 modifier = Modifier.testTag("setting-system-audio-mute-phone"),
+                enabled = enabled,
+                shape = middleShape,
             )
-        }
-        item(key = "system-audio-format", contentType = "format") {
-            SettingCard(stringResource(R.string.system_audio_format), stringResource(R.string.system_audio_format_hint)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingCard(
+                title = stringResource(R.string.system_audio_format),
+                description = stringResource(R.string.system_audio_format_hint),
+                modifier = Modifier.testTag("setting-system-audio-format"),
+                shape = lastShape,
+            ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SystemAudioFormat.entries.forEach { format ->
                         FilterChip(
                             selected = preferences.systemAudioFormat == format,
                             onClick = { onSystemAudioFormat(format) },
-                            enabled = canChangeFormat,
+                            enabled = enabled && canChangeFormat,
                             label = { Text(format.name) },
                         )
                     }
