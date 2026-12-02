@@ -12,10 +12,12 @@ import coil3.network.NetworkResponse
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.Options
 import com.linxyi.lsmusic.backup.AppBackupStorage
+import com.linxyi.lsmusic.playback.cast.CastPhoneMute
 
 class LsMusicApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
+        CastPhoneMute.recover(this)
         AppBackupStorage.recoverInterruptedImport(this)
     }
 

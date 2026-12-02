@@ -51,6 +51,7 @@ import com.linxyi.lsmusic.playback.RemotePlaybackService
 import com.linxyi.lsmusic.playback.RemoteVolumeAdjustment
 import com.linxyi.lsmusic.playback.SleepTimerScheduler
 import com.linxyi.lsmusic.playback.VolumeDirection
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
 import com.linxyi.lsmusic.listenbrainz.ListenBrainzClient
 import com.linxyi.lsmusic.listenbrainz.ListenBrainzPlaybackObservation
 import com.linxyi.lsmusic.listenbrainz.ListenBrainzPlaybackReport
@@ -220,6 +221,7 @@ data class LsMusicUiState(
     val lyricsCacheBytes: Long = 0L,
     val isClearingLyricsCache: Boolean = false,
     val preferences: AppPreferences = AppPreferences(),
+    val systemAudioCast: SystemAudioCastSession? = null,
     val galleryScreenKey: String? = null,
     val hasMultipleGalleryScreens: Boolean = false,
     val sleepTimer: SleepTimerState = SleepTimerState(),
@@ -246,8 +248,14 @@ data class LsMusicUiState(
     val currentTrack: MediaEntry?
         get() = currentQueueItem?.track
 
+    val usesSystemAudio: Boolean
+        get() = preferences.systemAudioEnabled && preferences.systemAudioSourceSelected
+
+    val castRenderer: DlnaDevice?
+        get() = renderers.firstOrNull { it.id == selectedRendererId && it.id != LsMusicViewModel.LOCAL_RENDERER_ID }
+
     val currentQueueItem: QueueItem?
-        get() = queue.getOrNull(currentQueueIndex)
+        get() = if (usesSystemAudio) null else queue.getOrNull(currentQueueIndex)
 
     val isBrowsing: Boolean
         get() = browseLoadStatus == BrowseLoadStatus.LOADING
@@ -312,6 +320,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         ),
     )
     val uiState: StateFlow<LsMusicUiState> = _uiState.asStateFlow()
+    private val systemAudio = SystemAudioCastController(application, dlna, viewModelScope,
+        onChanged = { cast -> _uiState.update { it.copy(systemAudioCast = cast) } },
+        onError = ::showError,
+    )
     private val _playbackVolumeFeedback = MutableStateFlow<PlaybackVolumeFeedback?>(null)
     internal val playbackVolumeFeedback = _playbackVolumeFeedback.asStateFlow()
     private var remoteVolumeAdjustment: RemoteVolumeAdjustment? = null
@@ -421,7 +433,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (exiting || restoringData || _uiState.value.selectedRendererId != LOCAL_RENDERER_ID) return
+            if (exiting || restoringData || _uiState.value.usesSystemAudio || _uiState.value.selectedRendererId != LOCAL_RENDERER_ID) return
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                 val currentTrackId = _uiState.value.currentQueueItem?.queueId
                 if (
@@ -458,7 +470,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (!exiting && !restoringData && _uiState.value.selectedRendererId == LOCAL_RENDERER_ID) {
+            if (!exiting && !restoringData && !_uiState.value.usesSystemAudio && _uiState.value.selectedRendererId == LOCAL_RENDERER_ID) {
                 cancelFinishingSleepTimer()
                 _uiState.update { it.copy(playbackState = RemotePlaybackState.STOPPED) }
                 showError(UiText.Resource(R.string.local_playback_failed, listOf(error.localizedMessage ?: getApplication<Application>().getString(R.string.unknown_playback_error))))
@@ -544,7 +556,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 val pageKey = serverId?.let {
                     old.browsePageKey?.takeUnless { serverChanged } ?: BrowsePageKey(it, ROOT_OBJECT_ID)
                 }
-                val shouldBrowse = liveServer != null && pageKey != null && (
+                val shouldBrowse = !old.usesSystemAudio && liveServer != null && pageKey != null && (
                     serverChanged || locationChanged || old.browseLoadStatus == BrowseLoadStatus.WAITING_FOR_DEVICE ||
                         (browseNeedsConnection && browseJob?.isActive != true && (serverReturned || recovered))
                     )
@@ -560,6 +572,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 if (rendererId != LOCAL_RENDERER_ID && liveRenderer == null && old.renderers.any { it.id == rendererId }) {
                     remotePollJob?.cancel()
                     remotePlaybackMonitor.connectionInterrupted()
+                    if (old.systemAudioCast != null) {
+                        systemAudio.stop(sendRendererStop = false)
+                        showError(UiText.Resource(R.string.error_renderer_unavailable))
+                    }
                 }
                 if (rendererId != old.selectedRendererId) dismissPlaybackVolume()
                 if (liveServer != null && liveServer != old.rememberedServer) {
@@ -591,7 +607,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                         browseViewState = if (serverChanged) BrowseViewState() else it.browseViewState,
                         browseLoadStatus = when {
                             shouldBrowse && !keepVisible -> BrowseLoadStatus.LOADING
-                            serverChanged -> BrowseLoadStatus.WAITING_FOR_DEVICE
+                            serverChanged || (locationChanged && old.usesSystemAudio) -> BrowseLoadStatus.WAITING_FOR_DEVICE
                             else -> it.browseLoadStatus
                         },
                         artworkRecoveryGeneration = it.artworkRecoveryGeneration +
@@ -830,12 +846,11 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 localPlaybackReadyQueueId = null
                 val before = _uiState.value
                 val stoppedAtElapsedMs = SystemClock.elapsedRealtime()
-                if (before.selectedRendererId != null && before.selectedRendererId != LOCAL_RENDERER_ID &&
-                    before.playbackState != RemotePlaybackState.STOPPED
-                ) {
+                val rendererToStop = systemAudio.stop(sendRendererStop = false) ?: remoteRendererToStopOnExit(before)
+                if (rendererToStop != null) {
                     val stopped = withTimeoutOrNull(5_000L) {
                         suspendCancellableCoroutine { continuation ->
-                            dlna.stop(before.selectedRendererId,
+                            dlna.stop(rendererToStop,
                                 onComplete = { if (continuation.isActive) continuation.resume(true) },
                                 onError = { if (continuation.isActive) continuation.resume(false) },
                             )
@@ -988,6 +1003,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         if (exiting || restoringData) return
         val state = _uiState.value
         val device = state.servers.firstOrNull { it.id == id } ?: return
+        if (state.usesSystemAudio) {
+            systemAudio.stop()
+            updatePreferences { it.copy(systemAudioSourceSelected = false) }
+        }
         userSelectedServer = true
         preferenceStore.saveLastServer(device)
         if (state.selectedServerId == id) {
@@ -1018,6 +1037,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         if (state.selectedRendererId == id) return
         val device = state.renderers.firstOrNull { it.id == id } ?: return
+        systemAudio.stop()
         dismissPlaybackVolume()
         cancelFinishingSleepTimer()
         playbackCommandGeneration++
@@ -1031,11 +1051,68 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 rememberedRenderer = device,
                 playbackState = RemotePlaybackState.STOPPED,
                 positionMs = 0L,
-                durationMs = parseTimeMs(it.currentTrack?.duration),
+                durationMs = parseTimeMs(it.queue.getOrNull(it.currentQueueIndex)?.track?.duration),
                 bufferedPositionMs = 0L,
             )
         }
     }
+
+    fun selectSystemAudioSource() {
+        val state = _uiState.value
+        if (exiting || restoringData || !state.preferences.systemAudioEnabled || state.usesSystemAudio) return
+        cancelFinishingSleepTimer()
+        playbackCommandGeneration++
+        resetRemotePlayback()
+        browseJob?.cancel()
+        cancelLyricsLoadAndReset()
+        val preferences = state.preferences.copy(systemAudioSourceSelected = true)
+        preferenceStore.save(preferences)
+        _uiState.update { it.copy(
+            preferences = preferences,
+            playbackState = RemotePlaybackState.STOPPED,
+            playbackGeneration = it.playbackGeneration + 1,
+            positionMs = 0L, bufferedPositionMs = 0L,
+            browseLoadStatus = if (it.isBrowsing) BrowseLoadStatus.WAITING_FOR_DEVICE else it.browseLoadStatus,
+        ) }
+        if (state.playbackState != RemotePlaybackState.STOPPED || pendingLocalPlayback != null) {
+            stopRenderer(state.selectedRendererId)
+        }
+    }
+
+    fun setSystemAudioEnabled(enabled: Boolean) {
+        val state = _uiState.value
+        if (exiting || restoringData || state.preferences.systemAudioEnabled == enabled) return
+        if (!enabled) systemAudio.stop()
+        updatePreferences { it.copy(systemAudioEnabled = enabled, systemAudioSourceSelected = false) }
+        if (state.usesSystemAudio) retryCurrentBrowse()
+    }
+
+    fun setSystemAudioFormat(format: SystemAudioFormat) {
+        if (_uiState.value.systemAudioCast == null) updatePreferences { it.copy(systemAudioFormat = format) }
+    }
+
+    fun setSystemAudioMutePhone(muted: Boolean) {
+        updatePreferences { it.copy(systemAudioMutePhone = muted) }
+        systemAudio.setPhoneMuted(muted)
+    }
+
+    fun setSystemAudioLowLatency(enabled: Boolean) {
+        if (_uiState.value.systemAudioCast == null) updatePreferences { it.copy(systemAudioLowLatency = enabled) }
+    }
+
+    internal fun requestSystemAudioConsent(): String? {
+        val state = _uiState.value
+        if (exiting || restoringData || !state.usesSystemAudio) return null
+        return state.castRenderer?.let { systemAudio.request(it.id, state.preferences.systemAudioFormat, state.preferences.systemAudioLowLatency) }
+    }
+
+    internal fun authorizeSystemAudio(id: String, grant: Intent?, permissionDenied: Boolean = false) {
+        val state = _uiState.value
+        if (exiting || restoringData || !state.usesSystemAudio) return
+        systemAudio.authorize(id, grant, state.castRenderer, permissionDenied, state.preferences.systemAudioMutePhone)
+    }
+
+    fun stopSystemAudio() { systemAudio.stop() }
 
     fun open(entry: MediaEntry) {
         if (!entry.isContainer) return playNow(entry)
@@ -1324,6 +1401,12 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val item = targetQueue.getOrNull(index) ?: return
         val track = item.track
         val rendererId = state.selectedRendererId ?: return showError(UiText.Resource(R.string.select_player_first))
+        if (state.usesSystemAudio) {
+            // SetAVTransportURI replaces the stream on this same renderer, with its usual 701 recovery.
+            systemAudio.stop(sendRendererStop = false)
+            updatePreferences { it.copy(systemAudioSourceSelected = false) }
+            retryCurrentBrowse()
+        }
         _uiState.update {
             it.copy(
                 queue = targetQueue,
@@ -1349,7 +1432,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         if (removal.removedCurrent) {
             cancelFinishingSleepTimer()
             pendingLocalPlayback = null
-            if (!continuePlaying) stopRenderer(state.selectedRendererId)
+            if (!continuePlaying && !state.usesSystemAudio) stopRenderer(state.selectedRendererId)
         }
         _uiState.update { it.copy(
             queue = removal.queue,
@@ -1396,7 +1479,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     fun clearQueue() {
         if (exiting || restoringData) return
         cancelFinishingSleepTimer()
-        stopRenderer(_uiState.value.selectedRendererId)
+        if (!_uiState.value.usesSystemAudio) stopRenderer(_uiState.value.selectedRendererId)
         _uiState.update {
             it.copy(
                 queue = emptyList(),
@@ -1411,7 +1494,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun seekTo(positionMs: Long) {
-        if (exiting || restoringData) return
+        if (exiting || restoringData || _uiState.value.usesSystemAudio) return
         val state = _uiState.value
         val target = positionMs.coerceIn(0L, state.durationMs.coerceAtLeast(0L))
         _uiState.update { it.copy(positionMs = target, seekGeneration = it.seekGeneration + 1L) }
@@ -1754,6 +1837,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         playbackCommandGeneration++
         when (action) {
             SleepTimerDeadlineAction.COMPLETE -> {
+                if (state.usesSystemAudio) systemAudio.stop()
                 cancelSleepTimer()
                 complete()
             }
@@ -2118,6 +2202,11 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     private fun retryCurrentBrowse() {
         val state = _uiState.value
+        if (state.usesSystemAudio) return
+        if (state.browseLoadStatus == BrowseLoadStatus.WAITING_FOR_DEVICE && state.servers.any { it.id == state.selectedServerId }) {
+            state.browsePageKey?.let { browse(it) }
+            return
+        }
         if (state.browseLoadStatus == BrowseLoadStatus.FAILED || browseNeedsConnection) {
             state.browsePageKey?.let { browse(it, keepVisible = state.browseLoadStatus == BrowseLoadStatus.LOADED) }
         }
@@ -2334,7 +2423,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun handleRemoteMediaCommand(command: String?, positionMs: Long) {
-        if (exiting || restoringData) return
+        if (exiting || restoringData || _uiState.value.usesSystemAudio) return
         val state = _uiState.value
         val rendererId = state.selectedRendererId
             ?.takeUnless { it == LOCAL_RENDERER_ID }
@@ -2429,7 +2518,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun updateLocalPlaybackState() {
-        if (exiting || restoringData) return
+        if (exiting || restoringData || _uiState.value.usesSystemAudio) return
         val controller = localController ?: return
         if (_uiState.value.selectedRendererId != LOCAL_RENDERER_ID) return
         if (pendingLocalPlayback != null) return
@@ -2454,7 +2543,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun refreshPlaybackProgress() {
-        if (exiting || restoringData) return
+        if (exiting || restoringData || _uiState.value.usesSystemAudio) return
         val state = _uiState.value
         val rendererId = state.selectedRendererId ?: return
         if (rendererId == LOCAL_RENDERER_ID) {
@@ -2537,7 +2626,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         playbackCommandGeneration++
         val state = _uiState.value
         exitPreferences = state.preferences
-        exitRendererId = remoteRendererToStopOnExit(state)
+        exitRendererId = systemAudio.stop(sendRendererStop = false) ?: remoteRendererToStopOnExit(state)
         val configured = exitPreferences.listenBrainzEnabled && exitPreferences.listenBrainzToken.isNotBlank()
         listenTrackingJob?.cancel()
         // Natural completion may already have persisted this listen just before exit cancelled
@@ -2679,6 +2768,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        systemAudio.stop()
         cancelSleepTimer()
         playbackCommandGeneration++
         lyricsJob?.cancel()
