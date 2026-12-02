@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -60,6 +61,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -242,6 +244,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.linxyi.lsmusic.R
 import com.linxyi.lsmusic.dlna.DlnaDevice
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.dlna.RemotePlaybackState
 import com.linxyi.lsmusic.dlna.DlnaDeviceKind
@@ -485,7 +488,7 @@ internal fun AppBackHandler(
     PredictiveBackHandler(
         enabled = state.exitStatus != ExitStatus.IDLE || playerReturnDestination != null ||
             state.destination.settingsParent != null ||
-            (state.destination == AppDestination.LIBRARY && state.path.size > 1),
+            (state.destination == AppDestination.LIBRARY && !state.usesSystemAudio && state.path.size > 1),
     ) { events ->
         try {
             events.collect { event ->
@@ -511,6 +514,7 @@ internal fun AppBackHandler(
 @Composable
 fun LsMusicApp(viewModel: LsMusicViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val remoteRendererSelected = state.selectedRendererId?.let { it != LsMusicViewModel.LOCAL_RENDERER_ID } == true
     val darkTheme = resolvesToDarkTheme(
         mode = state.preferences.themeMode,
         systemUsesDarkTheme = isSystemInDarkTheme(),
@@ -553,6 +557,7 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
             viewModel::importData, viewModel::dismissDataBackup,
             viewModel::retryDataRecovery,
         )
+        val startSystemAudioCast = rememberStartSystemAudioCast(viewModel, state.systemAudioCast)
         key(state.dataImportGeneration) {
             LsMusicContent(
                 state = state,
@@ -564,6 +569,13 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
                 onRefresh = viewModel::refreshDevices,
                 onSelectServer = viewModel::selectServer,
                 onSelectRenderer = viewModel::selectRenderer,
+                onSelectSystemAudio = viewModel::selectSystemAudioSource,
+                onSystemAudioEnabled = viewModel::setSystemAudioEnabled,
+                onSystemAudioFormat = viewModel::setSystemAudioFormat,
+                onSystemAudioMutePhone = viewModel::setSystemAudioMutePhone,
+                onSystemAudioLowLatency = viewModel::setSystemAudioLowLatency,
+                onStartSystemAudio = startSystemAudioCast,
+                onStopSystemAudio = viewModel::stopSystemAudio,
                 onOpen = viewModel::open,
                 onNavigateTo = viewModel::navigateTo,
                 onPlay = viewModel::playNow,
@@ -571,6 +583,7 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
                 onEnqueueWhilePlaying = viewModel::setEnqueueWhilePlaying,
                 onMiniPlayerEnabled = viewModel::setMiniPlayerEnabled,
                 onClearQueueOnPlay = viewModel::setClearQueueOnPlay,
+                onVolumeControlEnabled = viewModel::setVolumeControlEnabled,
                 onStartSleepTimer = viewModel::requestSleepTimer,
                 onCancelSleepTimer = viewModel::cancelSleepTimer,
                 onQueue = viewModel::addToQueue,
@@ -613,6 +626,16 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
                 onExit = viewModel::exitApp,
                 onExportData = dataBackupActions.export,
                 onImportData = dataBackupActions.import,
+                volumeOverlay = { modifier ->
+                    if (remoteRendererSelected) {
+                        val feedback by viewModel.playbackVolumeFeedback.collectAsStateWithLifecycle()
+                        PlaybackVolumeOverlay(
+                            feedback = feedback,
+                            onAdjust = { viewModel.adjustRemotePlaybackVolume(it) },
+                            modifier = modifier,
+                        )
+                    }
+                },
             )
         }
     }
@@ -672,6 +695,14 @@ internal fun LsMusicContent(
     onEnqueueWhilePlaying: (Boolean) -> Unit = {},
     onMiniPlayerEnabled: (Boolean) -> Unit = {},
     onClearQueueOnPlay: (Boolean) -> Unit = {},
+    onVolumeControlEnabled: (Boolean) -> Unit = {},
+    onSelectSystemAudio: () -> Unit = {},
+    onSystemAudioEnabled: (Boolean) -> Unit = {},
+    onSystemAudioFormat: (SystemAudioFormat) -> Unit = {},
+    onSystemAudioMutePhone: (Boolean) -> Unit = {},
+    onSystemAudioLowLatency: (Boolean) -> Unit = {},
+    onStartSystemAudio: () -> Unit = {},
+    onStopSystemAudio: () -> Unit = {},
     onStartSleepTimer: (Int, Boolean) -> Unit = { _, _ -> },
     onCancelSleepTimer: () -> Unit = {},
     onExportData: () -> Unit = {},
@@ -679,6 +710,7 @@ internal fun LsMusicContent(
     backProgress: () -> Float = { 0f },
     backEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
     contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
+    volumeOverlay: @Composable (Modifier) -> Unit = {},
 ) {
     val destinationStateHolder = rememberSaveableStateHolder()
     val libraryState = remember(
@@ -719,10 +751,10 @@ internal fun LsMusicContent(
         val expanded = maxWidth >= 720.dp
         SystemBarAppearance(hasBottomNavigationBar = !expanded)
         val showMiniPlayer = state.preferences.miniPlayerEnabled && state.currentTrack != null && state.destination != AppDestination.NOW_PLAYING
-        val snackbarBottomInset by animateDpAsState(
+        val floatingControlsBottomInset by animateDpAsState(
             targetValue = if (showMiniPlayer) MiniPlayerContentInset else 0.dp,
             animationSpec = tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing),
-            label = "mini-player-snackbar-inset",
+            label = "floating-controls-bottom-inset",
         )
         Row(Modifier.fillMaxSize()) {
             if (expanded) {
@@ -734,7 +766,7 @@ internal fun LsMusicContent(
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbar,
-                        modifier = Modifier.padding(bottom = snackbarBottomInset),
+                        modifier = Modifier.padding(bottom = floatingControlsBottomInset),
                     )
                 },
                 bottomBar = {
@@ -745,11 +777,12 @@ internal fun LsMusicContent(
                 // With a navigation rail, let scrolling pages draw behind the system bar and
                 // apply its inset to their content and floating controls instead.
                 val bottomInset = if (expanded) padding.calculateBottomPadding() else 0.dp
+                val bottomBarInset = if (expanded) 0.dp else padding.calculateBottomPadding()
                 val layoutDirection = LocalLayoutDirection.current
                 Box(Modifier.fillMaxSize().padding(
                     start = padding.calculateStartPadding(layoutDirection),
                     end = padding.calculateEndPadding(layoutDirection),
-                    bottom = if (expanded) 0.dp else padding.calculateBottomPadding(),
+                    bottom = bottomBarInset,
                 ).graphicsLayer {
                     // Read gesture frames in the layer, without recomposing the app or its pages.
                     val progress = backProgress()
@@ -786,6 +819,11 @@ internal fun LsMusicContent(
                             }
                         }
                         destinationStateHolder.SaveableStateProvider(destination.navigationDestination.name) {
+                            if (state.usesSystemAudio && (destination == AppDestination.LIBRARY || destination == AppDestination.NOW_PLAYING)) {
+                                SystemAudioScreen(state, onSelectServer, onSelectRenderer, onSelectSystemAudio,
+                                    onStartSystemAudio, onStopSystemAudio, bottomContentPadding)
+                                return@SaveableStateProvider
+                            }
                             when (destination) {
                                 AppDestination.LIBRARY -> LibraryScreen(
                                     libraryState,
@@ -821,6 +859,9 @@ internal fun LsMusicContent(
                                     onSeek = onSeek,
                                     onLoadLyrics = onLoadLyrics,
                                     onRetryLyrics = onRetryLyrics,
+                                    volumeOverlay = { modifier ->
+                                        if (state.destination == AppDestination.NOW_PLAYING) volumeOverlay(modifier)
+                                    },
                                 )
                                 AppDestination.SETTINGS,
                                 AppDestination.SETTINGS_APPEARANCE,
@@ -845,6 +886,13 @@ internal fun LsMusicContent(
                                             onRefresh = onRefresh,
                                             onSelectServer = onSelectServer,
                                             onSelectRenderer = onSelectRenderer,
+                                            onSelectSystemAudio = onSelectSystemAudio,
+                                            onSystemAudioEnabled = onSystemAudioEnabled,
+                                            onSystemAudioFormat = onSystemAudioFormat,
+                                            onSystemAudioMutePhone = onSystemAudioMutePhone,
+                                            onSystemAudioLowLatency = onSystemAudioLowLatency,
+                                            onStartSystemAudio = onStartSystemAudio,
+                                            onStopSystemAudio = onStopSystemAudio,
                                             onGallerySize = onGallerySize,
                                             onDefaultGridLayout = onDefaultGridLayout,
                                             onThemeMode = onThemeMode,
@@ -853,6 +901,7 @@ internal fun LsMusicContent(
                                             onEnqueueWhilePlaying = onEnqueueWhilePlaying,
                                             onMiniPlayerEnabled = onMiniPlayerEnabled,
                                             onClearQueueOnPlay = onClearQueueOnPlay,
+                                            onVolumeControlEnabled = onVolumeControlEnabled,
                                             onStartSleepTimer = onStartSleepTimer,
                                             onCancelSleepTimer = onCancelSleepTimer,
                                             onExportData = onExportData,
@@ -909,6 +958,15 @@ internal fun LsMusicContent(
                                 }
                             }
                         }
+                    }
+                    if (state.destination != AppDestination.NOW_PLAYING || state.usesSystemAudio) {
+                        val volumeBottomInset = bottomInset + floatingControlsBottomInset
+                        volumeOverlay(
+                            Modifier.align(Alignment.BottomCenter)
+                                .consumeWindowInsets(PaddingValues(bottom = bottomBarInset + volumeBottomInset))
+                                .imePadding()
+                                .padding(bottom = volumeBottomInset),
+                        )
                     }
                 }
             }
@@ -2572,6 +2630,7 @@ internal fun DeviceStrip(
     state: LsMusicUiState,
     onSelectServer: (String) -> Unit,
     onSelectRenderer: (String) -> Unit,
+    onSelectSystemAudio: () -> Unit = {},
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
@@ -2592,6 +2651,8 @@ internal fun DeviceStrip(
                 isSearching = state.isSearching,
                 emptyLabel = stringResource(R.string.no_library_found),
                 onSelected = onSelectServer,
+                systemAudioSelected = state.usesSystemAudio.takeIf { state.preferences.systemAudioEnabled },
+                onSelectSystemAudio = onSelectSystemAudio,
             )
             DevicePicker(
                 modifier = Modifier.weight(1f),
@@ -2621,11 +2682,14 @@ private fun DevicePicker(
     emptyLabel: String,
     onSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
+    systemAudioSelected: Boolean? = null,
+    onSelectSystemAudio: () -> Unit = {},
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selected = devices.firstOrNull { it.id == selectedId }
     val rememberedSelection = rememberedDevice?.takeIf { it.id == selectedId }
     val selectedName = when {
+        systemAudioSelected == true -> stringResource(R.string.system_audio)
         selected?.id == LsMusicViewModel.LOCAL_RENDERER_ID -> stringResource(R.string.local_player_name)
         !selected?.name.isNullOrBlank() -> selected?.name
         rememberedSelection?.id == LsMusicViewModel.LOCAL_RENDERER_ID -> stringResource(R.string.local_player_name)
@@ -2634,13 +2698,13 @@ private fun DevicePicker(
         else -> emptyLabel
     }
     val connectionStatus = when {
-        selected != null || rememberedSelection == null -> null
+        systemAudioSelected == true || selected != null || rememberedSelection == null -> null
         isSearching -> stringResource(R.string.connecting)
         else -> stringResource(R.string.currently_unavailable)
     }
     Box(modifier) {
         Surface(
-            modifier = Modifier.fillMaxWidth().clickable(enabled = devices.isNotEmpty()) { expanded = true },
+            modifier = Modifier.fillMaxWidth().clickable(enabled = devices.isNotEmpty() || systemAudioSelected != null) { expanded = true },
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface.copy(alpha = .7f),
         ) {
@@ -2664,6 +2728,12 @@ private fun DevicePicker(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (systemAudioSelected != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.system_audio)) },
+                    onClick = { expanded = false; onSelectSystemAudio() },
+                )
+            }
             devices.forEach { device ->
                 DropdownMenuItem(
                     text = {
@@ -3145,14 +3215,15 @@ internal fun NowPlayingScreen(
     onSeek: (Long) -> Unit,
     onLoadLyrics: () -> Unit,
     onRetryLyrics: () -> Unit,
+    volumeOverlay: @Composable (Modifier) -> Unit = {},
 ) {
     val track = state.currentTrack
     if (track == null) {
-        CenteredStatusLayout(
-            title = stringResource(R.string.nav_now_playing),
-            modifier = modifier,
-        ) {
-            EmptyPanel(Icons.Rounded.Album, stringResource(R.string.no_current_track))
+        Box(modifier.fillMaxSize()) {
+            CenteredStatusLayout(title = stringResource(R.string.nav_now_playing)) {
+                EmptyPanel(Icons.Rounded.Album, stringResource(R.string.no_current_track))
+            }
+            volumeOverlay(Modifier.align(Alignment.BottomCenter))
         }
         return
     }
@@ -3294,6 +3365,7 @@ internal fun NowPlayingScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+                volumeOverlay(Modifier.align(Alignment.BottomCenter).zIndex(2f))
             }
             Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 16.dp))
             Text(

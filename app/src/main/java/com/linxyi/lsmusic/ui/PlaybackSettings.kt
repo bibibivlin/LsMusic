@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import com.linxyi.lsmusic.R
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
 import kotlinx.coroutines.delay
 
 internal fun LazyListScope.playbackSettingsItems(
@@ -48,8 +50,14 @@ internal fun LazyListScope.playbackSettingsItems(
     onEnqueueWhilePlaying: (Boolean) -> Unit,
     onMiniPlayerEnabled: (Boolean) -> Unit,
     onClearQueueOnPlay: (Boolean) -> Unit,
+    onVolumeControlEnabled: (Boolean) -> Unit,
     onStartSleepTimer: (Int, Boolean) -> Unit,
     onCancelSleepTimer: () -> Unit,
+    onSystemAudioEnabled: (Boolean) -> Unit,
+    onSystemAudioFormat: (SystemAudioFormat) -> Unit,
+    onSystemAudioMutePhone: (Boolean) -> Unit,
+    onSystemAudioLowLatency: (Boolean) -> Unit,
+    canChangeFormat: Boolean,
 ) {
     item(key = "enqueue-while-playing", contentType = "switch") {
         SwitchSettingCard(
@@ -71,6 +79,80 @@ internal fun LazyListScope.playbackSettingsItems(
             preferences.clearQueueOnPlay, onCheckedChange = onClearQueueOnPlay,
             modifier = Modifier.testTag("setting-clear-queue-on-play"),
         )
+    }
+    item(key = "volume-control", contentType = "switch") {
+        SwitchSettingCard(
+            title = stringResource(R.string.volume_control),
+            description = stringResource(R.string.volume_control_description),
+            checked = preferences.volumeControlEnabled,
+            onCheckedChange = onVolumeControlEnabled,
+            modifier = Modifier.testTag("setting-volume-control"),
+        )
+    }
+    item(key = "system-audio", contentType = "expandable-settings-group") {
+        val context = LocalContext.current
+        val settings = context.getSharedPreferences(AppPreferencesStore.PREFERENCES_NAME, android.content.Context.MODE_PRIVATE)
+        var showNotice by rememberSaveable { mutableStateOf(false) }
+        if (showNotice) {
+            AlertDialog(
+                onDismissRequest = { showNotice = false },
+                title = { Text(stringResource(R.string.system_audio_experimental_title)) },
+                text = { Text(stringResource(R.string.system_audio_experimental_message)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        settings.edit().putBoolean("system_audio_experimental_acknowledged", true).apply()
+                        showNotice = false
+                        onSystemAudioEnabled(true)
+                    }) { Text(stringResource(android.R.string.ok)) }
+                },
+                dismissButton = { TextButton(onClick = { showNotice = false }) { Text(stringResource(android.R.string.cancel)) } },
+            )
+        }
+        ExpandableSettingsGroup(
+            title = stringResource(R.string.system_audio_cast),
+            description = stringResource(R.string.system_audio_description),
+            expanded = preferences.systemAudioEnabled,
+            onExpandedChange = { enabled ->
+                if (enabled && !settings.getBoolean("system_audio_experimental_acknowledged", false)) showNotice = true
+                else onSystemAudioEnabled(enabled)
+            },
+            parentModifier = Modifier.testTag("setting-system-audio"),
+        ) { enabled, middleShape, lastShape ->
+            SwitchSettingCard(
+                title = stringResource(R.string.system_audio_low_latency),
+                description = stringResource(R.string.system_audio_low_latency_hint),
+                checked = preferences.systemAudioLowLatency, onCheckedChange = onSystemAudioLowLatency,
+                enabled = enabled && canChangeFormat,
+                modifier = Modifier.testTag("setting-system-audio-low-latency"),
+                shape = middleShape,
+            )
+            SwitchSettingCard(
+                title = stringResource(R.string.system_audio_mute_phone),
+                description = stringResource(R.string.system_audio_mute_phone_hint),
+                checked = preferences.systemAudioMutePhone,
+                onCheckedChange = onSystemAudioMutePhone,
+                modifier = Modifier.testTag("setting-system-audio-mute-phone"),
+                enabled = enabled,
+                shape = middleShape,
+            )
+            SettingCard(
+                title = stringResource(R.string.system_audio_format),
+                description = stringResource(R.string.system_audio_format_hint),
+                modifier = Modifier.testTag("setting-system-audio-format"),
+                shape = lastShape,
+            ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SystemAudioFormat.entries.forEach { format ->
+                        FilterChip(
+                            selected = preferences.systemAudioFormat == format,
+                            onClick = { onSystemAudioFormat(format) },
+                            enabled = enabled && canChangeFormat,
+                            label = { Text(format.name) },
+                        )
+                    }
+                }
+            }
+        }
     }
     item(key = "sleep-timer", contentType = "timer") {
         SleepTimerSetting(preferences, timer, onStartSleepTimer, onCancelSleepTimer)

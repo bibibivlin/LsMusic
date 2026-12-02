@@ -28,6 +28,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.linxyi.lsmusic.listenbrainz.MusicBrainzMetadataParser
 import com.linxyi.lsmusic.R
+import com.linxyi.lsmusic.playback.PlaybackVolumeLevel
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
+import com.linxyi.lsmusic.playback.cast.SystemAudioStreamProfile
+import com.linxyi.lsmusic.playback.cast.selectSystemAudioProfile
 import com.linxyi.lsmusic.ui.UiText
 import org.jupnp.UpnpService
 import org.jupnp.controlpoint.ActionCallback
@@ -47,11 +51,14 @@ import org.jupnp.transport.RouterException
 import java.io.IOException
 import java.net.URI
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+internal data class DlnaStreamRoute(val localAddress: InetAddress, val rendererHost: String)
 
 class DlnaController(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
@@ -432,6 +439,44 @@ class DlnaController(context: Context) : AutoCloseable {
         connectionLost = response == null && isMissingUpnpResponse(detail),
     )
 
+    internal fun streamRoute(rendererId: String): DlnaStreamRoute? {
+        val identity = devices[rendererId]?.identity ?: return null
+        val address = identity.discoveredOnLocalAddress?.takeUnless { it.isAnyLocalAddress } ?: return null
+        return DlnaStreamRoute(address, identity.descriptorURL.host)
+    }
+
+    internal suspend fun systemAudioProfile(rendererId: String, preferred: SystemAudioFormat, lowLatency: Boolean = true): SystemAudioStreamProfile? {
+        val renderer = devices[rendererId]
+        val upnp = service
+        val manager = renderer?.findService(CONNECTION_MANAGER)
+        val sink = if (upnp != null && renderer != null && manager != null) {
+            try {
+                executeRendererAction(upnp, renderer, manager, "GetProtocolInfo", "Sink", inputs = emptyMap())["Sink"]
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null // Older renderers sometimes omit or reject this optional preflight.
+            }
+        } else null
+        return selectSystemAudioProfile(preferred, sink, lowLatency = lowLatency)
+    }
+
+    internal fun playLiveAudio(
+        rendererId: String,
+        uri: String,
+        format: SystemAudioStreamProfile,
+        isCurrent: () -> Boolean,
+        onPlaying: () -> Unit = {},
+        onError: (UiText) -> Unit,
+    ) {
+        val stream = MediaEntry(
+            id = "system-audio", parentId = "0", title = appContext.getString(R.string.system_audio),
+            resourceUri = uri, protocolInfo = "http-get:*:${format.mimeType}:${format.contentFeatures}", isContainer = false,
+        )
+        // Use music-track metadata for live audio.
+        setTrack(rendererId, stream, playImmediately = true, onComplete = onPlaying, onError = onError, isCurrent = isCurrent)
+    }
+
     fun setTrack(
         rendererId: String,
         track: MediaEntry,
@@ -498,7 +543,7 @@ class DlnaController(context: Context) : AutoCloseable {
             )
             return
         }
-        Log.i(TAG, "Sending SetAVTransportURI to $rendererId: uri=$uri")
+        Log.i(TAG, "Sending SetAVTransportURI to $rendererId")
         execute(rendererId, "AVTransport", "SetAVTransportURI", mapOf(
             "InstanceID" to 0,
             "CurrentURI" to uri,
@@ -810,6 +855,59 @@ class DlnaController(context: Context) : AutoCloseable {
         }
     }
 
+    internal suspend fun readRendererVolume(rendererId: String): PlaybackVolumeLevel =
+        withRenderingControl(rendererId) { upnp, renderer, renderingControl ->
+            val allowedRange = renderingControl.getStateVariable("Volume")?.typeDetails?.allowedValueRange
+            val minimum = allowedRange?.minimum ?: 0L
+            val maximum = allowedRange?.maximum ?: 100L
+            if (minimum !in 0L..<maximum || maximum > 65_535L) throw volumeUnavailable()
+            val range = minimum.toInt()..maximum.toInt()
+            val step = allowedRange?.step?.takeIf { it in 1L..(maximum - minimum) }?.toInt() ?: 1
+            val response = executeRendererAction(
+                upnp, renderer, renderingControl, "GetVolume", "CurrentVolume",
+                inputs = masterVolumeInputs,
+            )
+            val level = response["CurrentVolume"]?.trim()?.toIntOrNull()
+                ?.takeIf { it in range } ?: throw volumeUnavailable()
+            PlaybackVolumeLevel(level, range, step)
+        }
+
+    internal suspend fun setRendererVolume(rendererId: String, volume: Int) {
+        withRenderingControl(rendererId) { upnp, renderer, renderingControl ->
+            executeRendererAction(
+                upnp, renderer, renderingControl, "SetVolume",
+                inputs = masterVolumeInputs + ("DesiredVolume" to volume.toString()),
+            )
+        }
+    }
+
+    private suspend fun <T> withRenderingControl(
+        rendererId: String,
+        action: suspend (UpnpService, RemoteDevice, RemoteService) -> T,
+    ): T {
+        if (stopping || closed) throw volumeUnavailable()
+        val upnp = service ?: throw unavailable(rendererId, UiText.Resource(R.string.playback_volume_unavailable))
+        val renderer = devices[rendererId]
+            ?: throw unavailable(rendererId, UiText.Resource(R.string.playback_volume_unavailable))
+        val renderingControl = renderer.findService(RENDERING_CONTROL)
+        if (renderingControl?.getAction("GetVolume") == null || renderingControl.getAction("SetVolume") == null) {
+            throw DlnaRequestException(UiText.Resource(R.string.playback_volume_unsupported), connectionLost = false)
+        }
+        val result = try {
+            action(upnp, renderer, renderingControl)
+        } catch (failure: DlnaRequestException) {
+            if (failure.connectionLost) connectionFailed(rendererId, renderer)
+            throw volumeUnavailable()
+        }
+        if (stopping || closed || devices[rendererId] !== renderer || service !== upnp) throw volumeUnavailable()
+        deviceResponded(renderer)
+        return result
+    }
+
+    private fun volumeUnavailable() = DlnaRequestException(
+        UiText.Resource(R.string.playback_volume_unavailable), connectionLost = false,
+    )
+
     internal suspend fun readPlaybackStatus(rendererId: String): DlnaPlaybackStatus? {
         val upnp = service
         val renderer = devices[rendererId]
@@ -819,7 +917,7 @@ class DlnaController(context: Context) : AutoCloseable {
         }
         val avTransport = renderer.findService(AV_TRANSPORT) ?: return null
         val transport = try {
-            readStatusAction(upnp, renderer, avTransport, "GetTransportInfo", "CurrentTransportState")
+            executeRendererAction(upnp, renderer, avTransport, "GetTransportInfo", "CurrentTransportState")
         } catch (failure: DlnaRequestException) {
             if (failure.connectionLost) {
                 connectionFailed(rendererId, renderer)
@@ -834,7 +932,7 @@ class DlnaController(context: Context) : AutoCloseable {
             else -> STATUS_ACTION_TIMEOUT_MS
         }
         val position = try {
-            readStatusAction(
+            executeRendererAction(
                 upnp, renderer, avTransport, "GetPositionInfo", "RelTime", "TrackDuration", "TrackURI",
                 timeoutMs = positionTimeoutMs,
             )
@@ -848,29 +946,34 @@ class DlnaController(context: Context) : AutoCloseable {
         return DlnaPlaybackStatus(state, position["RelTime"], position["TrackDuration"], position["TrackURI"])
     }
 
-    private suspend fun readStatusAction(
+    private class RendererActionReply(val invocation: ActionInvocation<*>?)
+
+    private suspend fun executeRendererAction(
         upnp: UpnpService,
         renderer: RemoteDevice,
-        avTransport: RemoteService,
+        remoteService: RemoteService,
         actionName: String,
         vararg outputNames: String,
+        inputs: Map<String, Any> = mapOf("InstanceID" to 0),
         timeoutMs: Int = STATUS_ACTION_TIMEOUT_MS,
     ): Map<String, String?> {
         val rendererId = renderer.identity.udn.identifierString
         if (!shouldUseRawSoap(rendererId)) {
-            val action = avTransport.getAction(actionName) ?: return emptyMap()
-            val invocation = ActionInvocation(action).apply { setInput("InstanceID", 0) }
-            val outputs = withTimeoutOrNull(timeoutMs.toLong()) {
-                val response = suspendCancellableCoroutine<ActionInvocation<*>?> { continuation ->
+            val action = remoteService.getAction(actionName) ?: return emptyMap()
+            val invocation = ActionInvocation(action).apply {
+                inputs.forEach { (name, value) -> setInput(name, value) }
+            }
+            val reply = withTimeoutOrNull(timeoutMs.toLong()) {
+                suspendCancellableCoroutine<RendererActionReply> { continuation ->
                     val request = upnp.controlPoint.execute(object : ActionCallback(invocation) {
                         override fun success(invocation: ActionInvocation<*>) {
-                            continuation.resume(invocation)
+                            continuation.resume(RendererActionReply(invocation))
                         }
 
                         override fun failure(invocation: ActionInvocation<*>, operation: UpnpResponse?, defaultMsg: String) {
                             if (!continuation.isActive) return
                             if (AvTransportSoap.isRequestSerializationFailure(defaultMsg)) {
-                                continuation.resume(null)
+                                continuation.resume(RendererActionReply(null))
                             } else {
                                 continuation.resumeWithException(actionFailure(actionName, operation, defaultMsg))
                             }
@@ -878,23 +981,21 @@ class DlnaController(context: Context) : AutoCloseable {
                     })
                     continuation.invokeOnCancellation { request.cancel(true) }
                 }
-                // A null response here asks for the existing raw SOAP compatibility path.
-                response?.let { reply -> outputNames.associateWith { reply.getOutput(it)?.value?.toString() } }.orEmpty()
+            } ?: throw DlnaRequestException(UiText.Resource(R.string.error_renderer_unavailable), connectionLost = true)
+            // A reply without an invocation requests the raw SOAP compatibility path.
+            reply.invocation?.let { response ->
+                return outputNames.associateWith { response.getOutput(it)?.value?.toString() }
             }
-            if (outputs == null) {
-                throw DlnaRequestException(UiText.Resource(R.string.error_renderer_unavailable), connectionLost = true)
-            }
-            if (outputs.isNotEmpty()) return outputs
         }
 
-        val endpoint = renderer.normalizeURI(avTransport.controlURI).toURI()
+        val endpoint = renderer.normalizeURI(remoteService.controlURI).toURI()
         try {
             val response = runInterruptible(Dispatchers.IO) {
                 sendRawSoapAction(
                     endpoint = endpoint,
-                    serviceType = avTransport.serviceType.toString(),
+                    serviceType = remoteService.serviceType.toString(),
                     actionName = actionName,
-                    inputs = mapOf("InstanceID" to "0"),
+                    inputs = inputs.mapValues { it.value.toString() },
                     readTimeoutMs = timeoutMs,
                 )
             }
@@ -931,14 +1032,19 @@ class DlnaController(context: Context) : AutoCloseable {
             connection.setFixedLengthStreamingMode(payload.size)
             connection.outputStream.use { it.write(payload) }
             val responseCode = connection.responseCode
-            val response = (if (responseCode in 200..299) connection.inputStream else connection.errorStream)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-                .orEmpty()
             if (responseCode !in 200..299) {
-                error("HTTP $responseCode${response.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()}")
+                val fault = connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                    buildString {
+                        while (length < 8192) {
+                            val char = reader.read()
+                            if (char == -1) break
+                            append(char.toChar())
+                        }
+                    }
+                }.orEmpty()
+                error(AvTransportSoap.faultMessage(responseCode, fault))
             }
-            response
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
             connection.disconnect()
         }
@@ -1125,6 +1231,9 @@ class DlnaController(context: Context) : AutoCloseable {
     companion object {
         private val CONTENT_DIRECTORY = UDAServiceType("ContentDirectory")
         private val AV_TRANSPORT = UDAServiceType("AVTransport")
+        private val CONNECTION_MANAGER = UDAServiceType("ConnectionManager")
+        private val RENDERING_CONTROL = UDAServiceType("RenderingControl")
+        private val masterVolumeInputs = mapOf("InstanceID" to "0", "Channel" to "Master")
         private val SEARCH_INTERVALS_MS = longArrayOf(0L, 800L, 1_600L)
         private val RECOVERY_SEARCH_INTERVALS_MS = SEARCH_INTERVALS_MS + 2_500L
         private const val SEARCH_RESPONSE_WINDOW_MS = 1_100L

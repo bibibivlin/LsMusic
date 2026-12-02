@@ -57,12 +57,26 @@ Settings > Playback provides the same controls for local and DLNA playback:
 - **Add to queue instead of interrupting playback** is off by default. When enabled, tapping a library song, Play all, or Shuffle play adds the selected tracks to the end of the queue without interrupting the current song. It does not apply while paused or stopped.
 - **Mini player** is on by default. Pressing it gently shrinks the whole player; releasing it opens Now playing with a continuous cover transition, smoothly changing corners and a slight settling bounce. When you open Now playing from the mini player, the back button or gesture returns you to the previous page. Bottom navigation uses the same cover transition when the mini player is visible. Turn it off to hide the mini player on other pages; playback controls remain available through bottom navigation.
 - **Clear the current queue when starting playback** is on by default. Turn it off to append library selections and immediately play the first newly added track. The enqueue-only option above takes priority when it applies.
+- **Volume control** is off by default. Turn it on to adjust the selected DLNA player with the phone’s volume buttons while the app is open. The overlay near the bottom shows the player name and offers minus and plus buttons. It shows the target volume while you adjust it and checks the player’s volume once you stop. Remote players need to support DLNA volume control. When this device is selected, Android shows its system volume panel.
 
 The queue allows duplicate songs as separate entries. Tapping an entry in the queue always plays that occurrence. Pause/resume, previous/next, and system media controls are unaffected by the library playback preferences.
 
 The same page includes a **sleep timer** with 15, 30, 45, 60, and 90 minute presets and custom durations from 1 to 180 minutes. You can view the remaining time, restart the timer, or cancel it. The app remembers your last duration and mode, but you must start each timer explicitly. On first use, grant Alarms & reminders access in Android settings before the countdown starts. Pausing, changing tracks or players, running in the background, and locking the screen do not reset the countdown.
 
 By default, the timer pauses playback at the deadline and preserves your position. Enable **Finish the song playing when the timer expires** to stop after the song playing at the deadline ends, even when repeat is enabled. Pausing or stopping while waiting completes the timer; manually changing tracks or players cancels the wait. After the timer stops a finished track, playing again starts that track from the beginning. An active timer does not resume after exiting the app, process termination, or a device restart. If a DLNA device rejects Pause, the app tries Stop and keeps the queue. A disconnected device or an unconfirmed result is reported as a failure.
+
+### Cast audio from other apps
+
+1. Open **Settings > Playback** and enable **Cast system audio**.
+2. On the main Settings page, select **System audio** under **Music from** and a DLNA player on the same LAN under **Play to**. Selecting this source stops the current song and keeps your queue.
+3. Tap **Start casting**, grant recording permission and approve Android’s sharing prompt, then play a song, video, or game in another app. Android asks you to approve each new session.
+4. Tap **Stop casting** in the app or the casting notification to finish. Selecting a media server or playing a queued track also ends the cast.
+
+To hear only the receiver, enable **Mute phone while casting** in **Settings > Playback**. It defaults to off and can also be changed during a cast. Ending the cast restores the phone’s media volume. Android excludes calls, notifications and apps that block playback capture.
+
+**Low latency mode** is on by default. Compatible players use a 256 kbps AAC live stream and start near the current audio. Delay varies with the network and player.
+
+For lossless audio, stop casting, turn off **Low latency mode**, and start a new cast. Players use a supported LPCM or WAV format. Some players use a WAV stream lasting up to three hours.
 
 ## Exiting the app
 

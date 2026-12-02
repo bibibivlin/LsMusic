@@ -7,6 +7,7 @@ import com.linxyi.lsmusic.dlna.DlnaDeviceKind
 import com.linxyi.lsmusic.lyrics.LyricsProviderId
 import com.linxyi.lsmusic.lyrics.LyricsTranslationMode
 import com.linxyi.lsmusic.lyrics.normalizedProviderOrder
+import com.linxyi.lsmusic.playback.cast.SystemAudioFormat
 import java.util.Locale
 
 enum class GallerySize(val minCellSize: Int) {
@@ -50,6 +51,12 @@ data class AppPreferences(
     val enqueueWhilePlaying: Boolean = false,
     val miniPlayerEnabled: Boolean = true,
     val clearQueueOnPlay: Boolean = true,
+    val volumeControlEnabled: Boolean = false,
+    val systemAudioEnabled: Boolean = false,
+    val systemAudioSourceSelected: Boolean = false,
+    val systemAudioFormat: SystemAudioFormat = SystemAudioFormat.LPCM,
+    val systemAudioMutePhone: Boolean = false,
+    val systemAudioLowLatency: Boolean = true,
     val sleepTimerMinutes: Int = 30,
     val sleepTimerFinishTrack: Boolean = false,
     val lyricsEnabled: Boolean = false,
@@ -185,6 +192,12 @@ class AppPreferencesStore(context: Context) {
         enqueueWhilePlaying = preferences.getBoolean(KEY_ENQUEUE_WHILE_PLAYING, false),
         miniPlayerEnabled = preferences.getBoolean(KEY_MINI_PLAYER_ENABLED, true),
         clearQueueOnPlay = preferences.getBoolean(KEY_CLEAR_QUEUE_ON_PLAY, true),
+        volumeControlEnabled = preferences.getBoolean(KEY_VOLUME_CONTROL_ENABLED, false),
+        systemAudioEnabled = preferences.getBoolean(KEY_SYSTEM_AUDIO_ENABLED, false),
+        systemAudioSourceSelected = preferences.getBoolean(KEY_SYSTEM_AUDIO_SOURCE, false),
+        systemAudioFormat = preferences.enumValue(KEY_SYSTEM_AUDIO_FORMAT, SystemAudioFormat.LPCM),
+        systemAudioMutePhone = preferences.getBoolean(KEY_SYSTEM_AUDIO_MUTE_PHONE, false),
+        systemAudioLowLatency = preferences.getBoolean(KEY_SYSTEM_AUDIO_LOW_LATENCY, true),
         sleepTimerMinutes = preferences.getInt(KEY_SLEEP_TIMER_MINUTES, 30).coerceIn(1, 180),
         sleepTimerFinishTrack = preferences.getBoolean(KEY_SLEEP_TIMER_FINISH_TRACK, false),
         lyricsEnabled = preferences.getBoolean(KEY_LYRICS_ENABLED, false),
@@ -256,6 +269,12 @@ class AppPreferencesStore(context: Context) {
             .putBoolean(KEY_ENQUEUE_WHILE_PLAYING, value.enqueueWhilePlaying)
             .putBoolean(KEY_MINI_PLAYER_ENABLED, value.miniPlayerEnabled)
             .putBoolean(KEY_CLEAR_QUEUE_ON_PLAY, value.clearQueueOnPlay)
+            .putBoolean(KEY_VOLUME_CONTROL_ENABLED, value.volumeControlEnabled)
+            .putBoolean(KEY_SYSTEM_AUDIO_ENABLED, value.systemAudioEnabled)
+            .putBoolean(KEY_SYSTEM_AUDIO_SOURCE, value.systemAudioSourceSelected)
+            .putString(KEY_SYSTEM_AUDIO_FORMAT, value.systemAudioFormat.name)
+            .putBoolean(KEY_SYSTEM_AUDIO_MUTE_PHONE, value.systemAudioMutePhone)
+            .putBoolean(KEY_SYSTEM_AUDIO_LOW_LATENCY, value.systemAudioLowLatency)
             .putInt(KEY_SLEEP_TIMER_MINUTES, value.sleepTimerMinutes.coerceIn(1, 180))
             .putBoolean(KEY_SLEEP_TIMER_FINISH_TRACK, value.sleepTimerFinishTrack)
             .putBoolean(KEY_LYRICS_ENABLED, value.lyricsEnabled)
@@ -320,10 +339,16 @@ class AppPreferencesStore(context: Context) {
             .apply()
     }
 
-    private companion object {
+    internal companion object {
         const val KEY_ENQUEUE_WHILE_PLAYING = "enqueue_while_playing"
         const val KEY_MINI_PLAYER_ENABLED = "mini_player_enabled"
         const val KEY_CLEAR_QUEUE_ON_PLAY = "clear_queue_on_play"
+        const val KEY_VOLUME_CONTROL_ENABLED = "volume_control_enabled"
+        const val KEY_SYSTEM_AUDIO_ENABLED = "system_audio_enabled"
+        const val KEY_SYSTEM_AUDIO_SOURCE = "system_audio_source_selected"
+        const val KEY_SYSTEM_AUDIO_FORMAT = "system_audio_format"
+        const val KEY_SYSTEM_AUDIO_MUTE_PHONE = "system_audio_mute_phone"
+        const val KEY_SYSTEM_AUDIO_LOW_LATENCY = "system_audio_low_latency"
         const val KEY_SLEEP_TIMER_MINUTES = "sleep_timer_minutes"
         const val KEY_SLEEP_TIMER_FINISH_TRACK = "sleep_timer_finish_track"
         const val PREFERENCES_NAME = "ls_music_preferences"
