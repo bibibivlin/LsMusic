@@ -15,10 +15,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateDp
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
@@ -42,6 +44,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -3205,6 +3209,30 @@ private const val LYRICS_SIDE_BY_SIDE_MIN_ASPECT_RATIO = 1.25f
 private const val LYRICS_PANEL_TRANSITION_DURATION_MS = 320
 
 @Composable
+private fun Modifier.lyricsArtworkClick(onClickLabel: String, onClick: () -> Unit): Modifier {
+    val interactions = remember { MutableInteractionSource() }
+    val pressed by interactions.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) .94f else 1f,
+        animationSpec = if (pressed) {
+            tween(durationMillis = 480, easing = LinearOutSlowInEasing)
+        } else {
+            spring(dampingRatio = .65f, stiffness = 650f, visibilityThreshold = .0005f)
+        },
+        label = "lyrics-artwork-press-scale",
+    )
+    return clickable(
+        interactionSource = interactions,
+        indication = null,
+        onClickLabel = onClickLabel,
+        onClick = onClick,
+    ).graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+@Composable
 internal fun NowPlayingScreen(
     state: LsMusicUiState,
     modifier: Modifier = Modifier,
@@ -3321,7 +3349,7 @@ internal fun NowPlayingScreen(
                             .semantics { contentDescription = artworkContentDescription }
                             .then(
                                 if (state.preferences.lyricsEnabled) {
-                                    Modifier.clickable(
+                                    Modifier.lyricsArtworkClick(
                                         onClickLabel = stringResource(
                                             if (lyricsVisible) R.string.close_lyrics else R.string.open_lyrics,
                                         ),
