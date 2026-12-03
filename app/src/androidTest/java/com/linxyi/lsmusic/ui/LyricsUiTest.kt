@@ -2,16 +2,20 @@ package com.linxyi.lsmusic.ui
 
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.test.DeviceConfigurationOverride
@@ -94,6 +98,48 @@ class LyricsUiTest {
         compose.onNodeWithContentDescription(text(R.string.album_cover_open_lyrics, "Track")).assertDoesNotExist()
         compose.onNodeWithContentDescription(text(R.string.album_cover_close_lyrics, "Track")).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
+    }
+
+    @Test
+    fun artworkShrinksWhileHeldAndSpringsBackWhenReleasedToOpenLyrics() {
+        compose.setContent {
+            NowPlayingTestLayout(DpSize(1100.dp, 700.dp)) {
+                NowPlayingScreen(
+                    state = playingState(lyricsEnabled = true, lyricsLoadState = LyricsLoadState.NotFound),
+                    onTogglePlayback = {},
+                    onPrevious = {},
+                    onNext = {},
+                    onCycleRepeat = {},
+                    onToggleShuffle = {},
+                    onSeek = {},
+                    onLoadLyrics = {},
+                    onRetryLyrics = {},
+                )
+            }
+        }
+
+        val artwork = compose.onNodeWithTag("now-playing-artwork", useUnmergedTree = true)
+        val openLyrics = compose.onNodeWithContentDescription(text(R.string.album_cover_open_lyrics, "Track"))
+        val restingWidth = artwork.fetchSemanticsNode().boundsInRoot.width
+        val restingCorner = openLyrics.captureToImage().toPixelMap()[2, 2]
+        compose.mainClock.autoAdvance = false
+        openLyrics.performTouchInput { down(Offset(2f, center.y)) }
+        compose.mainClock.advanceTimeBy(96L)
+        val initialPressWidth = artwork.fetchSemanticsNode().boundsInRoot.width
+        compose.mainClock.advanceTimeBy(480L)
+        val heldWidth = artwork.fetchSemanticsNode().boundsInRoot.width
+        assertTrue(initialPressWidth < restingWidth)
+        assertTrue(heldWidth < initialPressWidth)
+        assertEquals(restingCorner, openLyrics.captureToImage().toPixelMap()[2, 2])
+        compose.onNodeWithText(text(R.string.lyrics_not_found)).assertDoesNotExist()
+
+        openLyrics.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(96L)
+        assertTrue(artwork.fetchSemanticsNode().boundsInRoot.width > heldWidth)
+        compose.mainClock.advanceTimeBy(500L)
+        assertEquals(restingWidth, artwork.fetchSemanticsNode().boundsInRoot.width, .5f)
+        compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
+        compose.mainClock.autoAdvance = true
     }
 
     @Test
