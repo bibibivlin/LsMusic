@@ -750,7 +750,8 @@ internal fun LsMusicContent(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val expanded = maxWidth >= 720.dp
         SystemBarAppearance(hasBottomNavigationBar = !expanded)
-        val showMiniPlayer = state.preferences.miniPlayerEnabled && state.currentTrack != null && state.destination != AppDestination.NOW_PLAYING
+        val miniPlayerAvailable = state.preferences.miniPlayerEnabled && state.currentTrack != null
+        val showMiniPlayer = miniPlayerAvailable && state.destination != AppDestination.NOW_PLAYING
         val floatingControlsBottomInset by animateDpAsState(
             targetValue = if (showMiniPlayer) MiniPlayerContentInset else 0.dp,
             animationSpec = tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing),
@@ -793,31 +794,63 @@ internal fun LsMusicContent(
                     shape = RoundedCornerShape((28 * progress).dp)
                     clip = progress > 0f
                 }) {
+                    val miniPlayerTransition = updateTransition(miniPlayerAvailable, label = "mini-player-visibility")
+                    val miniPlayerInset by miniPlayerTransition.animateDp(
+                        transitionSpec = {
+                            tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)
+                        },
+                        label = "mini-player-content-inset",
+                    ) { visible -> if (visible) MiniPlayerContentInset else 0.dp }
+                    val miniPlayerSnapshot = remember { MiniPlayerSnapshot() }
+                    SideEffect {
+                        if (state.currentTrack != null) {
+                            miniPlayerSnapshot.state = state
+                        } else if (!miniPlayerTransition.currentState && !miniPlayerTransition.targetState) {
+                            miniPlayerSnapshot.state = null
+                        }
+                    }
                     PlayerPageTransition(
                         destination = state.destination,
                         track = state.currentTrack,
                         miniPlayerEnabled = state.preferences.miniPlayerEnabled,
                         topInset = topInset,
-                    ) { destination ->
-                        // The outgoing page keeps its own inset and mini player until the flight ends.
-                        val pageShowsMiniPlayer = state.preferences.miniPlayerEnabled && state.currentTrack != null &&
-                            destination != AppDestination.NOW_PLAYING
-                        val miniPlayerTransition = updateTransition(pageShowsMiniPlayer, label = "mini-player-visibility")
-                        val miniPlayerInset by miniPlayerTransition.animateDp(
-                            transitionSpec = {
-                                tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)
-                            },
-                            label = "mini-player-content-inset",
-                        ) { visible -> if (visible) MiniPlayerContentInset else 0.dp }
-                        val bottomContentPadding = DefaultScreenBottomPadding + miniPlayerInset + bottomInset
-                        val miniPlayerSnapshot = remember { MiniPlayerSnapshot() }
-                        SideEffect {
-                            if (state.currentTrack != null) {
-                                miniPlayerSnapshot.state = state
-                            } else if (!miniPlayerTransition.currentState && !miniPlayerTransition.targetState) {
-                                miniPlayerSnapshot.state = null
+                        miniPlayer = {
+                            // Include the shadow in the visibility layer without changing the slide distance.
+                            val shadowPaddingPx = with(LocalDensity.current) { MiniPlayerShadowPadding.roundToPx() }
+                            Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.BottomCenter) {
+                                miniPlayerTransition.AnimatedVisibility(
+                                    visible = { it },
+                                    enter = fadeIn(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) +
+                                        slideInVertically(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) { it - shadowPaddingPx },
+                                    exit = fadeOut(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) +
+                                        slideOutVertically(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) { it - shadowPaddingPx },
+                                ) {
+                                    val playerState = if (state.currentTrack != null) state else miniPlayerSnapshot.state
+                                    if (playerState != null) {
+                                        MiniPlayer(
+                                            state = playerState,
+                                            onOpen = onOpenNowPlayingFromMiniPlayer,
+                                            onTogglePlayback = onTogglePlayback,
+                                            onNext = onNext,
+                                            enabled = showMiniPlayer,
+                                            modifier = Modifier
+                                                .padding(
+                                                    PaddingValues(
+                                                        start = 12.dp,
+                                                        end = 12.dp,
+                                                        top = MiniPlayerShadowPadding,
+                                                        bottom = MiniPlayerBottomSpacing + bottomInset,
+                                                    ),
+                                                )
+                                                .widthIn(max = MiniPlayerMaxWidth),
+                                        )
+                                    }
+                                }
                             }
-                        }
+                        },
+                    ) { destination ->
+                        val miniPlayerPadding = if (destination == AppDestination.NOW_PLAYING) 0.dp else miniPlayerInset
+                        val bottomContentPadding = DefaultScreenBottomPadding + miniPlayerPadding + bottomInset
                         destinationStateHolder.SaveableStateProvider(destination.navigationDestination.name) {
                             if (state.usesSystemAudio && (destination == AppDestination.LIBRARY || destination == AppDestination.NOW_PLAYING)) {
                                 SystemAudioScreen(state, onSelectServer, onSelectRenderer, onSelectSystemAudio,
@@ -923,38 +956,6 @@ internal fun LsMusicContent(
                                             bottomContentPadding = bottomContentPadding,
                                         )
                                     }
-                                }
-                            }
-                        }
-                        // The visibility layer must include the shadow, without changing the slide distance.
-                        val shadowPaddingPx = with(LocalDensity.current) { MiniPlayerShadowPadding.roundToPx() }
-                        Box(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.BottomCenter) {
-                            miniPlayerTransition.AnimatedVisibility(
-                                visible = { it },
-                                enter = fadeIn(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) +
-                                    slideInVertically(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) { it - shadowPaddingPx },
-                                exit = fadeOut(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) +
-                                    slideOutVertically(tween(MINI_PLAYER_MOTION_DURATION_MILLIS, easing = MiniPlayerMotionEasing)) { it - shadowPaddingPx },
-                            ) {
-                                val playerState = if (state.currentTrack != null) state else miniPlayerSnapshot.state
-                                if (playerState != null) {
-                                    MiniPlayer(
-                                        state = playerState,
-                                        onOpen = onOpenNowPlayingFromMiniPlayer,
-                                        onTogglePlayback = onTogglePlayback,
-                                        onNext = onNext,
-                                        enabled = pageShowsMiniPlayer,
-                                        modifier = Modifier
-                                            .padding(
-                                                PaddingValues(
-                                                    start = 12.dp,
-                                                    end = 12.dp,
-                                                    top = MiniPlayerShadowPadding,
-                                                    bottom = MiniPlayerBottomSpacing + bottomInset,
-                                                ),
-                                            )
-                                            .widthIn(max = MiniPlayerMaxWidth),
-                                    )
                                 }
                             }
                         }

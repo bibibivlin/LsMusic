@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -96,7 +97,7 @@ private class RetainedLibraryPage(initialState: LibraryUiState, initiallyVisible
 }
 
 /** Page fades and cover flights have independent lifetimes, but share the same viewport. */
-private class LibraryPageVisibilityScope(
+internal class PageVisibilityScope(
     override val transition: Transition<EnterExitState>,
 ) : AnimatedVisibilityScope
 
@@ -170,7 +171,7 @@ internal fun LibraryPageTransition(
                     val page = retained.state
                     val isCurrentPage = retained === currentPage
                     val transition = rememberTransition(retained.visibility, label = "library-page-visibility")
-                    val visibilityScope = remember(transition) { LibraryPageVisibilityScope(transition) }
+                    val visibilityScope = remember(transition) { PageVisibilityScope(transition) }
                     val parent = pages.firstOrNull { it.state.pageKey == page.parentPageKey }?.state
                     val navigation = parent?.let {
                         albumNavigationMotion(it.pageKey, it.path, page.pageKey, page.path)
@@ -246,12 +247,7 @@ internal fun Modifier.libraryFloatingSearchOverlay(): Modifier {
             exit = fadeOut(tween(150)),
         )
     }
-    val playerFade = if (player == null) Modifier else with(player.visibilityScope) {
-        Modifier.animateEnterExit(
-            enter = fadeIn(tween(300, 60, AlbumMotionEasing)),
-            exit = fadeOut(tween(180, easing = AlbumMotionEasing)),
-        )
-    }
+    val playerFade = player?.pageWeight?.let { weight -> Modifier.graphicsLayer { alpha = weight.value } } ?: Modifier
     return this.then(overlayModifier).then(libraryFade).then(playerFade)
 }
 
@@ -282,7 +278,7 @@ internal fun Modifier.sharedAlbumArtwork(
         EnterExitState.PostExit
     }
     val coverTransition = rememberTransition(visibility, label = "album-cover-visibility")
-    val coverScope = remember(coverTransition) { LibraryPageVisibilityScope(coverTransition) }
+    val coverScope = remember(coverTransition) { PageVisibilityScope(coverTransition) }
     DisposableEffect(motion.covers, coverKey, visibility) {
         motion.covers[coverKey] = visibility
         onDispose { motion.covers.remove(coverKey) }
