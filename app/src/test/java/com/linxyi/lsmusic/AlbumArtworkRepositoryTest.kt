@@ -114,6 +114,66 @@ class AlbumArtworkRepositoryTest {
     }
 
     @Test
+    fun thumbnailFallback_usesAnotherAlbumArtworkUriWithoutBrowsingTracks() = runBlocking {
+        val thumbnail = ArtworkCandidate("broken", "JPEG_TN")
+        val fullCover = ArtworkCandidate("cover", "JPEG_LRG")
+        val repository = repository(
+            serverSizes = mapOf("cover" to ArtworkDimensions(320, 320)),
+            embeddedSource = EmbeddedArtworkSource { error("Embedded artwork should not be needed") },
+        )
+
+        val result = repository.resolveThumbnailFallback("server", album(thumbnail, fullCover), 300) {
+            error("Track metadata should not be needed")
+        }
+
+        assertEquals("cover", result?.uri)
+    }
+
+    @Test
+    fun thumbnailFallback_skipsFailedUriSharedByAlbumAndTracks() = runBlocking {
+        val thumbnail = ArtworkCandidate("broken", "JPEG_TN")
+        val trackCover = ArtworkCandidate("track-cover", "JPEG_LRG")
+        val requestedUris = mutableListOf<String>()
+        val repository = AlbumArtworkRepository(
+            serverArtworkLoader = ServerArtworkLoader { uri, _ ->
+                requestedUris += uri
+                if (uri == trackCover.uri) ArtworkDimensions(320, 320) else null
+            },
+            embeddedArtworkSource = EmbeddedArtworkSource { error("Embedded artwork should not be needed") },
+            embeddedArtworkCache = EmbeddedArtworkDiskCache(cacheDirectory),
+            boundsReader = ArtworkBoundsReader { error("No embedded artwork to inspect") },
+        )
+
+        val result = repository.resolveThumbnailFallback("server", album(thumbnail), 300) {
+            listOf(track("1").copy(artworkUri = thumbnail.uri, artworkCandidates = listOf(thumbnail, trackCover)))
+        }
+
+        assertEquals(listOf(trackCover.uri), requestedUris)
+        assertEquals(trackCover.uri, result?.uri)
+    }
+
+    @Test
+    fun thumbnailFallback_reusesEmbeddedArtworkWhenServerHasNoWorkingUri() = runBlocking {
+        val thumbnail = ArtworkCandidate("broken", "JPEG_TN")
+        var embeddedReads = 0
+        val repository = repository(
+            serverSizes = emptyMap(),
+            embeddedSource = EmbeddedArtworkSource {
+                embeddedReads++
+                EmbeddedArtwork(byteArrayOf(3), "image/jpeg", 3)
+            },
+        )
+        val track = track("1").copy(artworkUri = thumbnail.uri, artworkCandidates = listOf(thumbnail))
+
+        val preview = repository.resolveThumbnailFallback("server", album(thumbnail), 300) { listOf(track) }
+        val detail = repository.resolve("server", listOf(thumbnail), listOf(track), 1080)
+
+        assertEquals(AlbumArtworkSource.EMBEDDED, preview?.source)
+        assertEquals(preview?.uri, detail?.uri)
+        assertEquals(1, embeddedReads)
+    }
+
+    @Test
     fun diskCache_expiresAndTrimsLeastRecentlyUsedEntries() {
         var now = 1_000L
         val cache = EmbeddedArtworkDiskCache(
@@ -156,5 +216,14 @@ class AlbumArtworkRepositoryTest {
         resourceUri = "http://server/$id.flac",
         resourceSize = 10_000L,
         isContainer = false,
+    )
+
+    private fun album(vararg candidates: ArtworkCandidate) = MediaEntry(
+        id = "album",
+        parentId = "library",
+        title = "Album",
+        artworkCandidates = candidates.toList(),
+        isContainer = true,
+        isAlbum = true,
     )
 }
