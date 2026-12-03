@@ -284,6 +284,8 @@ private data class DestinationItem(
     val icon: ImageVector,
 )
 
+internal typealias AlbumThumbnailResolver = suspend (BrowsePageKey, MediaEntry, Int) -> String?
+
 @Immutable
 internal data class LibraryUiState(
     val entries: List<MediaEntry>,
@@ -382,17 +384,19 @@ private fun albumArtworkRequest(
     artworkUri: String,
     sizePx: Int,
     placeholderMemoryCacheKey: String? = null,
+    memoryCacheKey: String = albumArtworkThumbnailMemoryCacheKey(artworkUri),
 ): ImageRequest = ImageRequest.Builder(context)
     .data(artworkUri)
-    .memoryCacheKey(albumArtworkThumbnailMemoryCacheKey(artworkUri))
+    .memoryCacheKey(memoryCacheKey)
     .placeholderMemoryCacheKey(placeholderMemoryCacheKey)
     .size(sizePx.coerceAtLeast(1))
     .scale(Scale.FILL)
     .precision(Precision.INEXACT)
     .build()
 
-private fun albumArtworkThumbnailMemoryCacheKey(artworkUri: String): String =
-    "album-thumbnail:$artworkUri"
+private fun albumArtworkThumbnailMemoryCacheKey(artworkUri: String?, albumKey: BrowsePageKey? = null): String =
+    if (albumKey == null) "album-thumbnail:$artworkUri"
+    else "album-thumbnail:${albumKey.serverId}:${albumKey.objectId}:$artworkUri"
 
 @Composable
 private fun AlbumArtworkPrefetchEffect(
@@ -412,6 +416,12 @@ private fun AlbumArtworkPrefetchEffect(
         val requests = LinkedHashMap<String, Job>()
         val requestSemaphore = Semaphore(MAX_ACTIVE_ART_PREFETCHES)
         var previousFirstEntryIndex = -1
+        fun thumbnailRequest(index: Int): Pair<String, String>? {
+            val entry = entries.getOrNull(index) ?: return null
+            val uri = entry.thumbnailArtworkUri?.takeIf(String::isNotBlank) ?: return null
+            val albumKey = if (entry.isContainer) BrowsePageKey(pageKey.serverId, entry.id) else null
+            return albumArtworkThumbnailMemoryCacheKey(uri, albumKey) to uri
+        }
         try {
             snapshotFlow {
                 val visibleEntryIndices = gridState.layoutInfo.visibleItemsInfo
@@ -433,29 +443,27 @@ private fun AlbumArtworkPrefetchEffect(
                     prefetchCount = prefetchCount,
                     forward = scrollingForward,
                 )
-                val visibleUris = entries.subList(firstVisible, lastVisible + 1)
-                    .mapNotNull { it.thumbnailArtworkUri?.takeIf(String::isNotBlank) }
-                    .toSet()
-                val prefetchUris = prefetchIndices
-                    .mapNotNull { index -> entries.getOrNull(index)?.thumbnailArtworkUri?.takeIf(String::isNotBlank) }
-                    .toSet()
-                val retainedUris = visibleUris + prefetchUris
+                val prefetchRequests = prefetchIndices.mapNotNull(::thumbnailRequest).toMap()
+                val retainedKeys = (firstVisible..lastVisible).mapNotNull { thumbnailRequest(it)?.first } +
+                    prefetchRequests.keys
 
                 val iterator = requests.iterator()
                 while (iterator.hasNext()) {
                     val request = iterator.next()
-                    if (!request.value.isActive || request.key !in retainedUris) {
+                    if (!request.value.isActive || request.key !in retainedKeys) {
                         request.value.cancel()
                         iterator.remove()
                     }
                 }
 
-                prefetchUris.forEach { uri ->
-                    if (uri !in requests) {
-                        requests[uri] = launch {
+                prefetchRequests.forEach { (cacheKey, uri) ->
+                    if (cacheKey !in requests) {
+                        requests[cacheKey] = launch {
                             try {
                                 requestSemaphore.withPermit {
-                                    imageLoader.execute(albumArtworkRequest(context, uri, requestSizePx))
+                                    imageLoader.execute(albumArtworkRequest(
+                                        context, uri, requestSizePx, memoryCacheKey = cacheKey,
+                                    ))
                                 }
                             } catch (cancellation: CancellationException) {
                                 throw cancellation
@@ -597,6 +605,7 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
                 onAlbumSort = viewModel::setAlbumSort,
                 onSaveBrowseViewState = viewModel::saveBrowseViewState,
                 onResolveAlbumArtwork = viewModel::resolveAlbumArtwork,
+                onResolveAlbumThumbnailFallback = viewModel::resolveAlbumThumbnailFallback,
                 onTogglePlayback = viewModel::togglePlayback,
                 onPrevious = viewModel::previous,
                 onNext = viewModel::next,
@@ -715,6 +724,7 @@ internal fun LsMusicContent(
     backEdge: () -> Int = { BackEventCompat.EDGE_LEFT },
     contentWindowInsets: WindowInsets = ScaffoldDefaults.contentWindowInsets,
     volumeOverlay: @Composable (Modifier) -> Unit = {},
+    onResolveAlbumThumbnailFallback: AlbumThumbnailResolver? = null,
 ) {
     val destinationStateHolder = rememberSaveableStateHolder()
     val libraryState = remember(
@@ -876,6 +886,7 @@ internal fun LsMusicContent(
                                     onResolveAlbumArtwork,
                                     bottomContentPadding,
                                     onOpenSettings = { onDestination(AppDestination.SETTINGS) },
+                                    onResolveAlbumThumbnailFallback = onResolveAlbumThumbnailFallback,
                                 )
                                 AppDestination.QUEUE -> QueueScreen(
                                     state,
@@ -1063,6 +1074,7 @@ internal fun LibraryScreen(
     onResolveAlbumArtwork: (BrowsePageKey, Int) -> Unit,
     bottomContentPadding: Dp,
     onOpenSettings: () -> Unit,
+    onResolveAlbumThumbnailFallback: AlbumThumbnailResolver? = null,
 ) {
     LibraryPageTransition(state) { page ->
         val pageKey = page.pageKey
@@ -1099,6 +1111,7 @@ internal fun LibraryScreen(
                 onSaveBrowseViewState = onSaveBrowseViewState,
                 bottomContentPadding = bottomContentPadding,
                 onOpenSettings = onOpenSettings,
+                onResolveAlbumThumbnailFallback = onResolveAlbumThumbnailFallback,
             )
         }
     }
@@ -1151,6 +1164,7 @@ internal fun LibraryDirectoryScreen(
     onSaveBrowseViewState: (BrowsePageKey, BrowseViewState) -> Unit,
     bottomContentPadding: Dp,
     onOpenSettings: () -> Unit,
+    onResolveAlbumThumbnailFallback: AlbumThumbnailResolver? = null,
 ) {
     val topInset = LocalContentTopInset.current
     var query by remember { mutableStateOf(initialViewState.query) }
@@ -1212,6 +1226,12 @@ internal fun LibraryDirectoryScreen(
     val currentUnfilteredPosition by rememberUpdatedState(unfilteredPosition)
     val isCurrentPage = LocalLibraryPageMotion.current?.isCurrentPage != false
     val isCurrentDestination = LocalPlayerPageMotion.current?.isCurrentPage != false
+    val thumbnailResolver = onResolveAlbumThumbnailFallback?.takeIf {
+        isCurrentPage && isCurrentDestination && !isFastScrollerDragging && !gridState.isScrollInProgress
+    }
+    val visibleArtworkKeys = remember(gridState) {
+        derivedStateOf { gridState.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.key } }
+    }
     val contentStatus = resolveLibraryContentStatus(
         browseLoadStatus = state.browseLoadStatus,
         isSearching = state.isSearching,
@@ -1432,6 +1452,9 @@ internal fun LibraryDirectoryScreen(
                 key = { _, it -> mediaEntryKey(it) },
                 contentType = { _, _ -> if (useGrid) "media-grid-card" else "media-list-row" },
             ) { index, entry ->
+                val entryThumbnailResolver = thumbnailResolver?.takeIf {
+                    entry.isAlbum && mediaEntryKey(entry) in visibleArtworkKeys.value
+                }
                 if (useGrid) {
                     MediaGridCard(
                         entry = entry,
@@ -1441,6 +1464,7 @@ internal fun LibraryDirectoryScreen(
                         onOpen = { openEntry(entry) },
                         onQueue = { onQueue(entry) },
                         albumTransitionKey = if (entry.isContainer) BrowsePageKey(pageKey.serverId, entry.id) else null,
+                        thumbnailResolver = entryThumbnailResolver,
                     )
                 } else {
                     MediaEntryRow(
@@ -1451,6 +1475,7 @@ internal fun LibraryDirectoryScreen(
                         onPlay = { onPlay(entry) },
                         onQueue = { onQueue(entry) },
                         albumTransitionKey = if (entry.isContainer) BrowsePageKey(pageKey.serverId, entry.id) else null,
+                        thumbnailResolver = entryThumbnailResolver,
                     )
                 }
             }
@@ -1982,7 +2007,7 @@ internal fun AlbumDetailScreen(
                 artworkRecoveryGeneration = state.artworkRecoveryGeneration,
                 placeholderArtworkUri = currentLocation?.let { location ->
                     selectThumbnailArtworkUri(location.artworkCandidates, location.artworkUri)
-                } ?: representativeTrack?.thumbnailArtworkUri,
+                },
                 availableHeight = summaryAvailableHeight,
                 twoPane = twoPane,
                 onResolveAlbumArtwork = onResolveAlbumArtwork,
@@ -2791,6 +2816,7 @@ private fun MediaGridCard(
     onOpen: () -> Unit,
     onQueue: () -> Unit,
     albumTransitionKey: BrowsePageKey? = null,
+    thumbnailResolver: AlbumThumbnailResolver? = null,
 ) {
     val pageMotion = LocalLibraryPageMotion.current
     val cardCornerRadius = when (gallerySize) {
@@ -2856,6 +2882,7 @@ private fun MediaGridCard(
             cornerRadius = artworkCornerRadius,
             modifier = Modifier.fillMaxWidth().aspectRatio(1f).testTag("library-cover:${entry.id}"),
             albumTransitionKey = albumTransitionKey,
+            thumbnailResolver = thumbnailResolver,
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(
@@ -2908,6 +2935,7 @@ private fun MediaEntryRow(
     onPlay: () -> Unit,
     onQueue: () -> Unit,
     albumTransitionKey: BrowsePageKey? = null,
+    thumbnailResolver: AlbumThumbnailResolver? = null,
 ) {
     val pageMotion = LocalLibraryPageMotion.current
     val background = if (emphasized) MaterialTheme.colorScheme.tertiaryContainer
@@ -2933,6 +2961,7 @@ private fun MediaEntryRow(
                 recoveryGeneration = artworkRecoveryGeneration,
                 modifier = Modifier.testTag("library-cover:${entry.id}"),
                 albumTransitionKey = albumTransitionKey,
+                thumbnailResolver = thumbnailResolver,
             )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
@@ -3694,6 +3723,7 @@ private fun ArtworkTile(
     cornerRadius: Dp? = null,
     albumTransitionKey: BrowsePageKey? = null,
     useCachedThumbnailDuringFlight: Boolean = false,
+    thumbnailResolver: AlbumThumbnailResolver? = null,
 ) {
     val context = LocalContext.current
     val motion = LocalLibraryPageMotion.current
@@ -3702,17 +3732,36 @@ private fun ArtworkTile(
         artworkPalettes[(entry.title.hashCode() and Int.MAX_VALUE) % artworkPalettes.size]
     }
     val placeholderBrush = remember(colors) { Brush.linearGradient(colors) }
-    val selectedArtworkUri = if (preferThumbnailSource) entry.thumbnailArtworkUri else entry.artworkUri
+    val primaryArtworkUri = if (preferThumbnailSource) entry.thumbnailArtworkUri else entry.artworkUri
+    var primaryArtworkFailed by remember(imageIdentity, primaryArtworkUri, requestSizePx) { mutableStateOf(false) }
+    var fallbackUri by remember(imageIdentity, primaryArtworkUri, entry.artworkCandidates, requestSizePx) {
+        mutableStateOf<String?>(null)
+    }
+    var fallbackAttempted by remember(imageIdentity, primaryArtworkUri, entry.artworkCandidates, requestSizePx, recoveryGeneration) {
+        mutableStateOf(false)
+    }
+    if (entry.isAlbum && thumbnailResolver != null && motion != null && requestSizePx != null &&
+        fallbackUri == null && !fallbackAttempted && (primaryArtworkUri.isNullOrBlank() || primaryArtworkFailed)
+    ) {
+        LaunchedEffect(motion.pageKey, imageIdentity, entry.artworkCandidates, primaryArtworkUri, requestSizePx, recoveryGeneration) {
+            fallbackUri = thumbnailResolver(motion.pageKey, entry, requestSizePx)
+            fallbackAttempted = true
+        }
+    }
+    val selectedArtworkUri = fallbackUri ?: primaryArtworkUri
+    // Both thumbnail sources belong to this album and can seed its detail transition.
+    val thumbnailCacheKey = albumArtworkThumbnailMemoryCacheKey(
+        if (useCachedAlbumThumbnailAsPlaceholder) placeholderArtworkUri else primaryArtworkUri,
+        albumTransitionKey,
+    )
     val cachedThumbnail = remember(
-        context, imageIdentity, selectedArtworkUri, placeholderArtworkUri,
+        context, imageIdentity, selectedArtworkUri, thumbnailCacheKey,
         useCachedAlbumThumbnailAsPlaceholder, useCachedThumbnailDuringFlight,
     ) {
         if (useCachedAlbumThumbnailAsPlaceholder) {
-            (placeholderArtworkUri ?: selectedArtworkUri)?.takeIf(String::isNotBlank)?.let { uri ->
-                SingletonImageLoader.get(context).memoryCache
-                    ?.get(MemoryCache.Key(albumArtworkThumbnailMemoryCacheKey(uri)))
-                    ?.image?.asPainter(context, FilterQuality.Low)
-            }
+            SingletonImageLoader.get(context).memoryCache
+                ?.get(MemoryCache.Key(thumbnailCacheKey))
+                ?.image?.asPainter(context, FilterQuality.Low)
         } else null
     }
     var artworkRequestGeneration by remember(
@@ -3753,6 +3802,7 @@ private fun ArtworkTile(
     val requestGeneration = artworkRequestGeneration
     fun artworkResult(success: Boolean) {
         if (recoveryGeneration == null || requestGeneration != artworkRequestGeneration) return
+        if (selectedArtworkUri == primaryArtworkUri) primaryArtworkFailed = !success
         if (success) {
             artworkLoaded = true
             artworkFailureCount = 0
@@ -3768,16 +3818,14 @@ private fun ArtworkTile(
         requestSizePx,
         useCachedAlbumThumbnailAsPlaceholder,
         useCachedThumbnailDuringFlight,
-        placeholderArtworkUri,
+        thumbnailCacheKey,
         returningPlaceholderKey,
     ) {
         selectedArtworkUri?.takeIf { !useCachedThumbnailDuringFlight && it.isNotBlank() }?.let { uri ->
             when {
                 useCachedAlbumThumbnailAsPlaceholder -> ImageRequest.Builder(context)
                     .data(uri)
-                    .placeholderMemoryCacheKey(
-                        albumArtworkThumbnailMemoryCacheKey(placeholderArtworkUri ?: uri),
-                    )
+                    .placeholderMemoryCacheKey(thumbnailCacheKey)
                     .apply { if (requestSizePx != null) size(requestSizePx) }
                     .scale(Scale.FILL)
                     .precision(Precision.INEXACT)
@@ -3788,6 +3836,7 @@ private fun ArtworkTile(
                     context, uri, requestSizePx,
                     // Reuse this album's large cover if its small thumbnail was evicted while browsing tracks.
                     placeholderMemoryCacheKey = returningPlaceholderKey,
+                    memoryCacheKey = thumbnailCacheKey,
                 )
                 else -> uri
             }

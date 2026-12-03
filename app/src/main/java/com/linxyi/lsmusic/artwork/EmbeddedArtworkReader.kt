@@ -3,8 +3,8 @@ package com.linxyi.lsmusic.artwork
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.listenbrainz.HttpRangeAudioSource
 import com.linxyi.lsmusic.listenbrainz.RandomAccessAudioSource
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.linxyi.lsmusic.listenbrainz.cancellableNetworkIo
+import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 
@@ -18,12 +18,16 @@ internal class EmbeddedArtworkReader {
     suspend fun read(track: MediaEntry): EmbeddedArtwork? {
         val uri = track.resourceUri?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?: return null
-        return withContext(Dispatchers.IO) {
-            runCatching {
+        return cancellableNetworkIo { cancellation ->
+            try {
                 EmbeddedArtworkParser.parse(
-                    HttpRangeAudioSource(uri, track.resourceSize),
+                    HttpRangeAudioSource(uri, track.resourceSize, cancellation),
                 )
-            }.getOrNull()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 }

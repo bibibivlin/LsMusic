@@ -10,6 +10,7 @@ import coil3.size.Scale
 import com.linxyi.lsmusic.dlna.ArtworkCandidate
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.dlna.rankArtworkCandidates
+import com.linxyi.lsmusic.dlna.artworkCandidatesWithFallback
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -45,6 +46,22 @@ internal class AlbumArtworkRepository(
     private val embeddedArtworkCache: EmbeddedArtworkDiskCache,
     private val boundsReader: ArtworkBoundsReader,
 ) {
+    suspend fun resolveThumbnailFallback(
+        serverId: String,
+        album: MediaEntry,
+        targetSizePx: Int,
+        loadTracks: suspend () -> List<MediaEntry>,
+    ): ResolvedAlbumArtwork? {
+        val failedUri = album.thumbnailArtworkUri
+        val otherAlbumCandidates = album.artworkCandidatesWithFallback().filterNot { it.uri == failedUri }
+        resolve(serverId, otherAlbumCandidates, emptyList(), targetSizePx)?.let { return it }
+
+        val tracks = loadTracks().filterNot(MediaEntry::isContainer)
+        val trackCandidates = tracks.flatMap(MediaEntry::artworkCandidatesWithFallback)
+            .filterNot { it.uri == failedUri }
+        return resolve(serverId, trackCandidates, tracks, targetSizePx)
+    }
+
     suspend fun resolve(
         serverId: String,
         artworkCandidates: List<ArtworkCandidate>,

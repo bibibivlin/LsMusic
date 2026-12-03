@@ -83,6 +83,9 @@ data class MediaEntry(
         get() = selectThumbnailArtworkUri(artworkCandidates, artworkUri)
 }
 
+internal fun MediaEntry.artworkCandidatesWithFallback(): List<ArtworkCandidate> =
+    artworkCandidates + listOfNotNull(artworkUri?.let { ArtworkCandidate(it) })
+
 enum class RemotePlaybackState { STOPPED, PLAYING, PAUSED }
 
 data class DlnaSnapshot(

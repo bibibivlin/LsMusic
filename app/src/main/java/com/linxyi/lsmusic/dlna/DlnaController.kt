@@ -260,10 +260,14 @@ class DlnaController(context: Context) : AutoCloseable {
     internal suspend fun browse(
         serverId: String,
         objectId: String,
+        artworkOnly: Boolean = false,
     ): List<MediaEntry> {
-        val upnp = service ?: throw unavailable(serverId, UiText.Resource(R.string.error_dlna_not_ready))
+        fun browseUnavailable(error: UiText): DlnaRequestException =
+            if (artworkOnly) DlnaRequestException(error, connectionLost = true) else unavailable(serverId, error)
+
+        val upnp = service ?: throw browseUnavailable(UiText.Resource(R.string.error_dlna_not_ready))
         val server = devices[serverId]
-            ?: throw unavailable(serverId, UiText.Resource(R.string.error_library_unavailable))
+            ?: throw browseUnavailable(UiText.Resource(R.string.error_library_unavailable))
         val contentDirectory = server.findService(CONTENT_DIRECTORY)
             ?: throw DlnaRequestException(UiText.Resource(R.string.error_library_unavailable), connectionLost = false)
         if (contentDirectory.getAction("Browse") == null) {
@@ -277,6 +281,7 @@ class DlnaController(context: Context) : AutoCloseable {
                 val request = upnp.controlPoint.execute(
                     browseChildren(
                         server, contentDirectory, objectId,
+                        requestedCount = if (artworkOnly) ALBUM_ARTWORK_BROWSE_LIMIT else null,
                         onResult = continuation::resume,
                         onError = { operation, detail ->
                             if (continuation.isActive) {
@@ -288,13 +293,13 @@ class DlnaController(context: Context) : AutoCloseable {
                 continuation.invokeOnCancellation { request.cancel(true) }
             }
         } catch (failure: DlnaRequestException) {
-            if (failure.connectionLost) connectionFailed(serverId, server)
+            if (failure.connectionLost && !artworkOnly) connectionFailed(serverId, server)
             throw failure
         }
         if (devices[serverId] !== server) {
-            throw unavailable(serverId, UiText.Resource(R.string.error_library_unavailable))
+            throw browseUnavailable(UiText.Resource(R.string.error_library_unavailable))
         }
-        deviceResponded(server)
+        if (!artworkOnly) deviceResponded(server)
         return entries
     }
 
@@ -302,6 +307,7 @@ class DlnaController(context: Context) : AutoCloseable {
         server: RemoteDevice,
         contentDirectory: RemoteService,
         objectId: String,
+        requestedCount: Long?,
         onResult: (List<MediaEntry>) -> Unit,
         onError: (UpnpResponse?, String) -> Unit,
     ): Browse {
@@ -325,7 +331,7 @@ class DlnaController(context: Context) : AutoCloseable {
             BrowseFlag.DIRECT_CHILDREN,
             "*",
             0,
-            null,
+            requestedCount,
         ) {
             override fun run() {
                 try {
@@ -1229,6 +1235,7 @@ class DlnaController(context: Context) : AutoCloseable {
     }
 
     companion object {
+        private const val ALBUM_ARTWORK_BROWSE_LIMIT = 8L
         private val CONTENT_DIRECTORY = UDAServiceType("ContentDirectory")
         private val AV_TRANSPORT = UDAServiceType("AVTransport")
         private val CONNECTION_MANAGER = UDAServiceType("ConnectionManager")

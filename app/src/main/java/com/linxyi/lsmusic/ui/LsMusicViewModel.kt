@@ -44,6 +44,7 @@ import com.linxyi.lsmusic.dlna.DlnaRequestException
 import com.linxyi.lsmusic.dlna.ArtworkCandidate
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.dlna.RemotePlaybackState
+import com.linxyi.lsmusic.dlna.artworkCandidatesWithFallback
 import com.linxyi.lsmusic.dlna.isPauseRejected
 import com.linxyi.lsmusic.dlna.selectThumbnailArtworkUri
 import com.linxyi.lsmusic.playback.LocalPlaybackService
@@ -99,6 +100,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.UUID
 
@@ -280,6 +283,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     private val listenBrainzClient = ListenBrainzClient()
     private val embeddedAudioMetadataReader = EmbeddedAudioMetadataReader()
     private val albumArtworkRepository = AlbumArtworkRepository.create(application)
+    private val albumThumbnailRequests = Semaphore(2)
     private val listenBrainzPlaybackTracker = ListenBrainzPlaybackTracker()
     private val pendingListenRepository = PendingListenRepository.get(application)
     private val sessionStore = AppSessionStore(application)
@@ -1166,10 +1170,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val candidates = buildList {
             addAll(location.artworkCandidates)
             location.artworkUri?.let { add(ArtworkCandidate(it)) }
-            tracks.forEach { track ->
-                addAll(track.artworkCandidates)
-                track.artworkUri?.let { add(ArtworkCandidate(it)) }
-            }
+            tracks.forEach { addAll(it.artworkCandidatesWithFallback()) }
         }
         val identity = buildString {
             append(pageKey)
@@ -1238,6 +1239,38 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
             }
+        }
+    }
+
+    internal suspend fun resolveAlbumThumbnailFallback(
+        pageKey: BrowsePageKey,
+        album: MediaEntry,
+        targetSizePx: Int,
+    ): String? = albumThumbnailRequests.withPermit {
+        val state = _uiState.value
+        if (exiting || restoringData || state.browsePageKey != pageKey ||
+            state.browseLoadStatus != BrowseLoadStatus.LOADED || state.servers.none { it.id == pageKey.serverId }
+        ) return@withPermit null
+
+        val location = selectedServerLocation
+        val cachedTracks = libraryBrowseStore.page(BrowsePageKey(pageKey.serverId, album.id))?.entries
+        val artwork = try {
+            withTimeoutOrNull(ALBUM_THUMBNAIL_FALLBACK_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    albumArtworkRepository.resolveThumbnailFallback(pageKey.serverId, album, targetSizePx) {
+                        cachedTracks ?: dlna.browse(pageKey.serverId, album.id, artworkOnly = true)
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        val latest = _uiState.value
+        artwork?.uri?.takeIf {
+            !exiting && !restoringData && latest.browsePageKey == pageKey &&
+                latest.dataImportGeneration == state.dataImportGeneration && selectedServerLocation == location
         }
     }
 
@@ -2782,6 +2815,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
+        private const val ALBUM_THUMBNAIL_FALLBACK_TIMEOUT_MS = 10_000L
         private const val TAG = "LsMusicViewModel"
         private const val ROOT_OBJECT_ID = "0"
         private val BROWSE_RETRY_DELAYS_MS = longArrayOf(400L, 1_400L, 3_000L)
