@@ -2,19 +2,23 @@
 
 package com.linxyi.lsmusic.ui
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDp
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,14 +26,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -56,6 +66,7 @@ import com.linxyi.lsmusic.dlna.MediaEntry
 private val PlayerMotionEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private val MiniArtworkCornerRadius = 16.dp
 private val PlayerArtworkCornerRadius = 28.dp
+private const val APP_PAGE_FADE_MILLIS = 280
 
 private data class PlaybackArtworkKey(
     val parentId: String,
@@ -77,6 +88,7 @@ internal class PlayerPageMotionScope(
     val enteringFromMiniPlayer: Boolean,
     val isCurrentPage: Boolean,
     val handoff: CoverPressHandoff,
+    val pageWeight: State<Float>?,
 ) {
     fun captureArtworkPress(track: MediaEntry, scale: Float) {
         handoff.capture(track.playbackArtworkKey(), scale)
@@ -87,7 +99,7 @@ internal val LocalPlayerPageMotion = compositionLocalOf<PlayerPageMotionScope?> 
 private data class PlaybackArtworkPainter(val key: PlaybackArtworkKey, val painter: Painter)
 private val LocalPlaybackArtworkPainter = compositionLocalOf<PlaybackArtworkPainter?> { null }
 
-/** Both navigation entry points change the same destination, so they share exactly one flight. */
+/** The mini player stays above the tabs and shares its artwork with Now Playing. */
 @Composable
 internal fun PlayerPageTransition(
     destination: AppDestination,
@@ -95,6 +107,7 @@ internal fun PlayerPageTransition(
     miniPlayerEnabled: Boolean,
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
+    miniPlayer: @Composable () -> Unit = {},
     content: @Composable (AppDestination) -> Unit,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -120,51 +133,146 @@ internal fun PlayerPageTransition(
             transitionSpec = { tween(duration, easing = PlayerMotionEasing) },
             label = "player-artwork-corners",
         ) { if (it == AppDestination.NOW_PLAYING) PlayerArtworkCornerRadius else MiniArtworkCornerRadius }
-        transition.AnimatedContent(
-            modifier = Modifier.fillMaxSize(),
-            // Other tabs still switch in place, and settings keep their own nested transition.
-            contentKey = { it == AppDestination.NOW_PLAYING },
-            transitionSpec = {
-                (fadeIn(tween(300, 60, PlayerMotionEasing)) togetherWith
-                    fadeOut(tween(180, easing = PlayerMotionEasing))).using(null)
-            },
-        ) { page ->
-            val isCurrentPage = (page == AppDestination.NOW_PLAYING) == opening
-            val enteringFromMiniPlayer = miniPlayerEnabled && track != null && opening &&
-                transition.currentState != AppDestination.NOW_PLAYING
-            // Playback ticks change page content, but must not invalidate every motion reader.
-            val motion = remember(
-                sharedScope, this, cornerRadius, duration, enteringFromMiniPlayer, isCurrentPage, handoff,
-            ) {
-                PlayerPageMotionScope(
+        CompositionLocalProvider(LocalPlaybackArtworkPainter provides artwork) {
+            AppPageCrossfade(destination, topInset) { page, pageWeight ->
+                ProvidePlayerPageMotion(
                     sharedScope = sharedScope,
-                    visibilityScope = this,
                     cornerRadius = cornerRadius,
-                    durationMillis = duration,
-                    enteringFromMiniPlayer = enteringFromMiniPlayer,
-                    isCurrentPage = isCurrentPage,
+                    duration = duration,
+                    isCurrentPage = page.navigationDestination == destination.navigationDestination,
                     handoff = handoff,
-                )
+                    enteringFromMiniPlayer = miniPlayerEnabled && track != null && opening &&
+                        transition.currentState != AppDestination.NOW_PLAYING,
+                    pageWeight = pageWeight,
+                ) { content(page) }
             }
-            val interactionModifier = if (isCurrentPage) Modifier else Modifier
-                .clearAndSetSemantics { }
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                        }
-                    }
-                }
-            CompositionLocalProvider(
-                LocalPlaybackArtworkPainter provides artwork,
-                LocalPlayerPageMotion provides motion,
+            // A single mini player provides the shared cover even when a tab fade is in flight.
+            transition.AnimatedVisibility(
+                visible = { it != AppDestination.NOW_PLAYING },
+                modifier = Modifier.fillMaxSize(),
+                enter = fadeIn(tween(APP_PAGE_FADE_MILLIS, easing = FastOutSlowInEasing)),
+                exit = fadeOut(tween(APP_PAGE_FADE_MILLIS, easing = FastOutSlowInEasing)),
             ) {
-                // Fixed viewport constraints keep the hero at its final size from the first frame.
-                TopEdgeProtection(topInset, Modifier.fillMaxSize().then(interactionModifier)) { content(page) }
+                ProvidePlayerPageMotion(
+                    sharedScope = sharedScope,
+                    cornerRadius = cornerRadius,
+                    duration = duration,
+                    isCurrentPage = !opening,
+                    handoff = handoff,
+                    content = miniPlayer,
+                )
             }
         }
     }
 }
+
+private class AppTransitionPage(destination: AppDestination, initiallyVisible: Boolean) {
+    val navigationDestination = destination.navigationDestination
+    var destination by mutableStateOf(destination)
+    val visibility = MutableTransitionState(if (initiallyVisible) EnterExitState.Visible else EnterExitState.PreEnter)
+}
+
+@Composable
+private fun AppPageCrossfade(
+    destination: AppDestination,
+    topInset: Dp,
+    content: @Composable AnimatedVisibilityScope.(AppDestination, State<Float>) -> Unit,
+) {
+    val navigationDestination = destination.navigationDestination
+    val pages = remember { mutableStateListOf(AppTransitionPage(destination, initiallyVisible = true)) }
+    val weights = remember { mutableStateOf(mapOf(navigationDestination to 1f)) }
+    val currentPage = pages.firstOrNull { it.navigationDestination == navigationDestination }
+        ?: AppTransitionPage(destination, initiallyVisible = false).also { pages.add(it) }
+    // Place the selected page above the others so it can take input immediately.
+    if (pages.last() !== currentPage) {
+        pages.remove(currentPage)
+        pages.add(currentPage)
+    }
+    currentPage.destination = destination
+    pages.forEach { page ->
+        page.visibility.targetState = if (page === currentPage) EnterExitState.Visible else EnterExitState.PostExit
+    }
+
+    LaunchedEffect(navigationDestination) {
+        val start = weights.value
+        val initialWeight = start[navigationDestination] ?: 0f
+        if (initialWeight == 1f) return@LaunchedEffect
+        val participants = start + (navigationDestination to initialWeight)
+        // If another tab interrupts, its animation starts with the weights already on screen.
+        animate(0f, 1f, animationSpec = tween(APP_PAGE_FADE_MILLIS, easing = FastOutSlowInEasing)) { progress, _ ->
+            weights.value = participants.mapValues { (page, weight) ->
+                weight * (1f - progress) + if (page == navigationDestination) progress else 0f
+            }
+        }
+        weights.value = mapOf(navigationDestination to 1f)
+    }
+
+    val finishedPages by remember {
+        derivedStateOf {
+            pages.filter { page ->
+                page.visibility.targetState == EnterExitState.PostExit && page.visibility.isIdle &&
+                    (weights.value[page.navigationDestination] ?: 0f) == 0f
+            }
+        }
+    }
+    LaunchedEffect(finishedPages) {
+        pages.removeAll(finishedPages.filter { it.visibility.targetState == EnterExitState.PostExit }.toSet())
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        pages.forEachIndexed { index, page ->
+            key(page.navigationDestination) {
+                val transition = rememberTransition(page.visibility, label = "page-visibility")
+                val scope = remember(transition) { PageVisibilityScope(transition) }
+                val weight = remember { derivedStateOf { weights.value[page.navigationDestination] ?: 0f } }
+                val pagesBelow = pages.take(index)
+                TopEdgeProtection(
+                    topInset,
+                    Modifier.fillMaxSize()
+                        .graphicsLayer {
+                            // Normalize for the opacity of the layers above. The bottom visible
+                            // page fills the viewport, and reordering preserves the current blend.
+                            val coveredWeight = pagesBelow.sumOf { (weights.value[it.navigationDestination] ?: 0f).toDouble() }
+                                .toFloat()
+                            val pageWeight = weight.value
+                            alpha = if (pageWeight == 0f) 0f else pageWeight / (pageWeight + coveredWeight)
+                        }
+                        .background(MaterialTheme.colorScheme.background)
+                        .disableOutgoingPageInput(page === currentPage),
+                ) {
+                    scope.content(page.destination, weight)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnimatedVisibilityScope.ProvidePlayerPageMotion(
+    sharedScope: SharedTransitionScope,
+    cornerRadius: State<Dp>,
+    duration: Int,
+    isCurrentPage: Boolean,
+    handoff: CoverPressHandoff,
+    enteringFromMiniPlayer: Boolean = false,
+    pageWeight: State<Float>? = null,
+    content: @Composable () -> Unit,
+) {
+    // Playback ticks change page content, but must not invalidate every motion reader.
+    val motion = remember(sharedScope, this, cornerRadius, duration, enteringFromMiniPlayer, isCurrentPage, handoff, pageWeight) {
+        PlayerPageMotionScope(sharedScope, this, cornerRadius, duration, enteringFromMiniPlayer, isCurrentPage, handoff, pageWeight)
+    }
+    CompositionLocalProvider(LocalPlayerPageMotion provides motion, content = content)
+}
+
+private fun Modifier.disableOutgoingPageInput(isCurrentPage: Boolean): Modifier =
+    if (isCurrentPage) this else this.clearAndSetSemantics { }.pointerInput(Unit) {
+        awaitPointerEventScope {
+            while (true) {
+                awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
+    }
 
 @Composable
 private fun rememberPlaybackArtworkPainter(track: MediaEntry): Painter {

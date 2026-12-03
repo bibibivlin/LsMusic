@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -310,6 +312,81 @@ class PlayerNavigationUiTest {
     }
 
     @Test
+    fun libraryQueueAndSettingsCrossfadeAsContinuouslyAsNowPlaying() {
+        prepareActivity()
+        var source by mutableStateOf(AppDestination.LIBRARY)
+        var destination by mutableStateOf(source)
+        compose.setContent {
+            Box(Modifier.fillMaxSize().background(Color.Black).testTag("player-navigation-root")) {
+                PlayerPageTransition(destination, track = null, miniPlayerEnabled = false) { page ->
+                    Box(Modifier.fillMaxSize().background(if (page == source) Color.Red else Color.Blue))
+                }
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        fun sampleCenter(): Int = screenshot().let { it.getPixel(it.width / 2, it.height / 2) }
+        fun sampleFrames(count: Int): List<Int> = List(count) {
+            compose.mainClock.advanceTimeBy(32)
+            sampleCenter()
+        }
+        fun assertPageCoverage(frames: List<Int>, description: String) {
+            frames.forEachIndexed { index, color ->
+                val coverage = android.graphics.Color.red(color) + android.graphics.Color.blue(color)
+                assertTrue("$description exposes the backdrop on frame $index: $coverage", coverage >= 249)
+            }
+        }
+        fun sampleFade(from: AppDestination, to: AppDestination): List<Int> {
+            compose.runOnIdle {
+                source = from
+                destination = from
+            }
+            compose.mainClock.advanceTimeBy(700)
+            assertEquals(android.graphics.Color.RED, sampleCenter())
+            compose.runOnIdle { destination = to }
+            val frames = sampleFrames(9)
+            assertTrue("$from to $to should blend both pages", frames.any {
+                android.graphics.Color.red(it) > 24 && android.graphics.Color.blue(it) > 24
+            })
+            assertPageCoverage(frames, "$from to $to")
+            compose.mainClock.advanceTimeBy(700)
+            assertEquals(android.graphics.Color.BLUE, sampleCenter())
+            return frames
+        }
+
+        val playerFade = sampleFade(AppDestination.LIBRARY, AppDestination.NOW_PLAYING)
+        val tabs = listOf(AppDestination.LIBRARY, AppDestination.QUEUE, AppDestination.SETTINGS, AppDestination.LIBRARY)
+        tabs.zipWithNext().forEach { (from, to) ->
+            val tabFade = sampleFade(from, to)
+            playerFade.zip(tabFade).forEach { (playerFrame, tabFrame) ->
+                assertTrue("$from to $to should match the player fade", colorDifference(playerFrame, tabFrame) <= 2)
+            }
+        }
+
+        compose.runOnIdle { source = AppDestination.LIBRARY }
+        compose.mainClock.advanceTimeByFrame()
+        tabs.drop(1).forEach { page ->
+            compose.runOnIdle { destination = page }
+            assertPageCoverage(sampleFrames(4), "Quick switch to $page")
+        }
+        compose.mainClock.advanceTimeBy(700)
+        assertEquals(android.graphics.Color.RED, sampleCenter())
+    }
+
+    @Test
+    fun miniPlayerKeepsItsCoverDuringQuickTabSwitches() {
+        render(destination = AppDestination.LIBRARY)
+        val original = requireCover().bounds
+        compose.mainClock.autoAdvance = false
+        listOf("QUEUE", "SETTINGS", "LIBRARY").forEach { tab ->
+            compose.onNodeWithTag("navigation-$tab").performClick()
+            compose.mainClock.advanceTimeBy(112)
+            compose.onNodeWithTag("mini-player").assertIsDisplayed()
+            assertBounds(original, requireCover().bounds)
+        }
+        assertOpeningFlight("mini-player")
+    }
+
+    @Test
     fun missingArtworkKeepsTheSamePlaceholderAtBothEndpoints() {
         render(withArtwork = false)
         val mini = nodeBounds("mini-player-artwork")
@@ -375,13 +452,7 @@ class PlayerNavigationUiTest {
         withArtwork: Boolean = true,
         lyricsEnabled: Boolean = false,
     ) {
-        compose.activityRule.scenario.onActivity { activity ->
-            // This isolated fixture may draw over keyguard; the device itself stays locked.
-            activity.setShowWhenLocked(true)
-            activity.setTurnScreenOn(true)
-            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        compose.waitUntil(5_000) { compose.activity.hasWindowFocus() }
+        prepareActivity()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("player-navigation-", ".png", context.cacheDir)
         artworkFile = file
@@ -437,6 +508,16 @@ class PlayerNavigationUiTest {
         }
         compose.waitForIdle()
         if (withArtwork && miniPlayerEnabled) compose.waitUntil(10_000) { paintedCover() != null }
+    }
+
+    private fun prepareActivity() {
+        compose.activityRule.scenario.onActivity { activity ->
+            // This isolated fixture may draw over keyguard; the device itself stays locked.
+            activity.setShowWhenLocked(true)
+            activity.setTurnScreenOn(true)
+            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        compose.waitUntil(5_000) { compose.activity.hasWindowFocus() }
     }
 
     @Composable
