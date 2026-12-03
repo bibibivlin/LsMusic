@@ -3260,15 +3260,17 @@ internal fun NowPlayingScreen(
     LaunchedEffect(state.preferences.lyricsEnabled) {
         if (!state.preferences.lyricsEnabled) showLyrics = false
     }
+    val lyricsVisible = showLyrics && state.preferences.lyricsEnabled
     LaunchedEffect(
-        showLyrics,
+        lyricsVisible,
         state.playbackGeneration,
-        state.currentTrack?.id,
-        state.preferences.lyricsEnabled,
+        track.id,
         state.preferences.lyricsProviderOrder,
     ) {
-        if (showLyrics && state.preferences.lyricsEnabled) onLoadLyrics()
+        if (lyricsVisible) onLoadLyrics()
     }
+    // Artwork beside restored lyrics fades in with the page.
+    val shareArtwork = !lyricsVisible || LocalPlayerPageMotion.current?.isCurrentPage == false
     BoxWithConstraints(modifier.fillMaxSize()) {
         val compact = maxHeight < 620.dp
         val tight = maxHeight < 440.dp
@@ -3300,10 +3302,6 @@ internal fun NowPlayingScreen(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
-                // A restored portrait lyrics panel must not remove the incoming shared cover.
-                // Reveal it with the existing lyrics transition once the cover has landed.
-                val lyricsVisible = showLyrics && state.preferences.lyricsEnabled &&
-                    LocalPlayerPageMotion.current?.enteringFromMiniPlayer != true
                 val transition = updateTransition(lyricsVisible, label = "artwork-lyrics")
                 val artworkSize = minOf(
                     maxWidth * if (wide) .68f else .84f,
@@ -3359,8 +3357,10 @@ internal fun NowPlayingScreen(
                                 },
                             ),
                     ) {
-                        // The enclosing element owns the artwork description and optional action.
-                        PlaybackArtwork(track, artworkSize, expanded = true, contentDescription = null)
+                        PlaybackArtwork(
+                            track, artworkSize, expanded = true, contentDescription = null,
+                            shareArtwork = shareArtwork,
+                        )
                     }
                 }
                 transition.AnimatedVisibility(

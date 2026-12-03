@@ -41,6 +41,7 @@ import com.linxyi.lsmusic.lyrics.LyricsLoadState
 import com.linxyi.lsmusic.ui.theme.LsMusicTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -280,7 +281,7 @@ class PlayerNavigationUiTest {
     }
 
     @Test
-    fun restoredLyricsWaitUntilTheCoverLands() {
+    fun returningFromMiniPlayerShowsLyricsDuringThePageFade() {
         render(lyricsEnabled = true)
         open("mini-player")
         compose.mainClock.advanceTimeBy(800)
@@ -289,13 +290,33 @@ class PlayerNavigationUiTest {
         compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
         compose.onNodeWithTag("navigation-SETTINGS").performClick()
         compose.mainClock.advanceTimeBy(800)
-        val source = requireCover()
         open("mini-player")
         compose.mainClock.advanceTimeBy(112)
-        assertTrue("Restoring lyrics must not remove the flying cover", requireCover().bounds.width > source.bounds.width)
-        compose.mainClock.advanceTimeBy(1_100)
         compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
         compose.onNodeWithTag("now-playing-artwork", useUnmergedTree = true).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(800)
+        compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
+    }
+
+    @Test
+    fun returningToWideLyricsKeepsArtworkInItsSideBySidePosition() {
+        render(lyricsEnabled = true, viewport = DpSize(1_200.dp, 800.dp))
+        open("navigation-NOW_PLAYING")
+        compose.mainClock.advanceTimeBy(800)
+        compose.onNodeWithContentDescription(text(R.string.album_cover_open_lyrics, "Flight track")).performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
+        compose.onNodeWithTag("now-playing-artwork", useUnmergedTree = true).assertIsDisplayed()
+        val artworkBesideLyrics = requireCover().bounds
+        compose.onNodeWithTag("navigation-SETTINGS").performClick()
+        compose.mainClock.advanceTimeBy(800)
+
+        open("navigation-NOW_PLAYING")
+        compose.mainClock.advanceTimeBy(112)
+        compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
+        assertNull("Artwork beside lyrics must fade with the page", paintedCover())
+        compose.mainClock.advanceTimeBy(240)
+        assertBounds(artworkBesideLyrics, requireCover().bounds)
     }
 
     @Test

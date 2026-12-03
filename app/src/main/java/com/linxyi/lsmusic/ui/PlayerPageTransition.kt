@@ -85,7 +85,6 @@ internal class PlayerPageMotionScope(
     val visibilityScope: AnimatedVisibilityScope,
     val cornerRadius: State<Dp>,
     val durationMillis: Int,
-    val enteringFromMiniPlayer: Boolean,
     val isCurrentPage: Boolean,
     val handoff: CoverPressHandoff,
     val pageWeight: State<Float>?,
@@ -141,8 +140,6 @@ internal fun PlayerPageTransition(
                     duration = duration,
                     isCurrentPage = page.navigationDestination == destination.navigationDestination,
                     handoff = handoff,
-                    enteringFromMiniPlayer = miniPlayerEnabled && track != null && opening &&
-                        transition.currentState != AppDestination.NOW_PLAYING,
                     pageWeight = pageWeight,
                 ) { content(page) }
             }
@@ -254,13 +251,12 @@ private fun AnimatedVisibilityScope.ProvidePlayerPageMotion(
     duration: Int,
     isCurrentPage: Boolean,
     handoff: CoverPressHandoff,
-    enteringFromMiniPlayer: Boolean = false,
     pageWeight: State<Float>? = null,
     content: @Composable () -> Unit,
 ) {
     // Playback ticks change page content, but must not invalidate every motion reader.
-    val motion = remember(sharedScope, this, cornerRadius, duration, enteringFromMiniPlayer, isCurrentPage, handoff, pageWeight) {
-        PlayerPageMotionScope(sharedScope, this, cornerRadius, duration, enteringFromMiniPlayer, isCurrentPage, handoff, pageWeight)
+    val motion = remember(sharedScope, this, cornerRadius, duration, isCurrentPage, handoff, pageWeight) {
+        PlayerPageMotionScope(sharedScope, this, cornerRadius, duration, isCurrentPage, handoff, pageWeight)
     }
     CompositionLocalProvider(LocalPlayerPageMotion provides motion, content = content)
 }
@@ -299,6 +295,7 @@ internal fun PlaybackArtwork(
     size: Dp,
     expanded: Boolean,
     contentDescription: String? = stringResource(R.string.album_cover, track.title),
+    shareArtwork: Boolean = true,
 ) {
     val motion = LocalPlayerPageMotion.current
     val artworkKey = track.playbackArtworkKey()
@@ -312,7 +309,7 @@ internal fun PlaybackArtwork(
         }
     }
     val radius = if (expanded) PlayerArtworkCornerRadius else MiniArtworkCornerRadius
-    val sharedModifier = if (motion == null) {
+    val sharedModifier = if (motion == null || !shareArtwork) {
         Modifier.graphicsLayer {
             shape = RoundedCornerShape(radius)
             clip = true
