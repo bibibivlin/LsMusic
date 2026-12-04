@@ -1,26 +1,32 @@
 package com.linxyi.lsmusic.ui
 
-import androidx.compose.ui.test.assertHasNoClickAction
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.Modifier
+import android.view.WindowManager
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.FontScale
 import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
+import androidx.compose.ui.test.assertTouchWidthIsEqualTo
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.linxyi.lsmusic.R
 import com.linxyi.lsmusic.dlna.MediaEntry
@@ -29,15 +35,26 @@ import com.linxyi.lsmusic.lyrics.LyricsLine
 import com.linxyi.lsmusic.lyrics.LyricsLoadState
 import com.linxyi.lsmusic.lyrics.LyricsProviderId
 import com.linxyi.lsmusic.ui.theme.LsMusicTheme
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
 class LyricsUiTest {
     @get:Rule
-    val compose = createComposeRule()
+    val compose = createAndroidComposeRule<ThemeTestActivity>()
+
+    @Before
+    fun showTestActivity() {
+        compose.activityRule.scenario.onActivity { activity ->
+            activity.setShowWhenLocked(true)
+            activity.setTurnScreenOn(true)
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        compose.waitUntil(5_000) { compose.activity.hasWindowFocus() }
+    }
 
     @Test
     fun artworkAndLyricsRemainVisibleUntilTheirTransitionFinishes() {
@@ -98,6 +115,48 @@ class LyricsUiTest {
         compose.onNodeWithContentDescription(text(R.string.album_cover_open_lyrics, "Track")).assertDoesNotExist()
         compose.onNodeWithContentDescription(text(R.string.album_cover_close_lyrics, "Track")).assertDoesNotExist()
         compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
+        compose.onNodeWithText("Artist").assertIsDisplayed()
+        compose.onNodeWithText("Album").assertIsDisplayed()
+    }
+
+    @Test
+    fun shortLandscapePlacesTrackInfoBesideControlsEvenWithLargeText() {
+        compose.setContent {
+            NowPlayingTestLayout(DpSize(500.dp, 320.dp)) {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.FontScale(1.5f)) {
+                    NowPlayingScreen(
+                        state = playingState(lyricsEnabled = true, lyricsLoadState = LyricsLoadState.NotFound),
+                        onTogglePlayback = {},
+                        onPrevious = {},
+                        onNext = {},
+                        onCycleRepeat = {},
+                        onToggleShuffle = {},
+                        onSeek = {},
+                        onLoadLyrics = {},
+                        onRetryLyrics = {},
+                    )
+                }
+            }
+        }
+
+        val title = compose.onNodeWithText("Track").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val details = compose.onNodeWithText("Artist · Album").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val progress = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val shuffle = compose.onNodeWithContentDescription(text(R.string.shuffle_off_accessibility))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val play = compose.onNodeWithContentDescription(text(R.string.play))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithContentDescription(text(R.string.repeat_off_accessibility))
+            .assertIsDisplayed().assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+        assertTrue(progress.bottom <= title.top)
+        assertTrue(details.right < shuffle.left)
+        assertTrue(play.center.y in title.top..details.bottom)
+
+        compose.onNodeWithContentDescription(text(R.string.album_cover_open_lyrics, "Track")).performClick()
+        compose.onNodeWithContentDescription(text(R.string.album_cover_close_lyrics, "Track")).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.lyrics_not_found)).assertIsDisplayed()
+        assertEquals(title, compose.onNodeWithText("Track").fetchSemanticsNode().boundsInRoot)
     }
 
     @Test

@@ -7,8 +7,13 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.MutableWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,8 +25,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.click
@@ -57,6 +65,7 @@ class PlayerNavigationUiTest {
     private var state by mutableStateOf(LsMusicUiState())
     private var artworkFile: File? = null
     private val artworkColor = android.graphics.Color.rgb(11, 223, 183)
+    private var railIndicatorColor = 0
     private var density = 1f
 
     @After
@@ -222,6 +231,48 @@ class PlayerNavigationUiTest {
     fun wideLayoutKeepsTheFinalCoverSizeAfterLanding() {
         render(viewport = DpSize(1100.dp, 740.dp))
         assertOpeningFlight("mini-player")
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Test
+    fun landscapeNowPlayingMatchesTheThreeVisibleGapsWithInsetsOnEitherSide() {
+        val insets = MutableWindowInsets(WindowInsets(top = 24.dp, bottom = 12.dp))
+        render(
+            destination = AppDestination.NOW_PLAYING,
+            viewport = DpSize(950.dp, 420.dp),
+            withArtwork = false,
+            contentWindowInsets = insets,
+        )
+
+        assertEqualNowPlayingGaps()
+        compose.runOnIdle { insets.insets = WindowInsets(left = 44.dp, top = 24.dp, bottom = 12.dp) }
+        assertEqualNowPlayingGaps()
+        saveFrame("now-playing-equal-gaps")
+        compose.runOnIdle { insets.insets = WindowInsets(right = 44.dp, top = 24.dp, bottom = 12.dp) }
+        assertEqualNowPlayingGaps()
+        compose.runOnIdle { state = state.copy(positionMs = 75_000L) }
+        assertEqualNowPlayingGaps()
+    }
+
+    @Test
+    fun landscapeNowPlayingAlignsTrackTextAndRepeatGlyphWithSeekEndpoints() {
+        render(
+            destination = AppDestination.NOW_PLAYING,
+            viewport = DpSize(950.dp, 420.dp),
+            withArtwork = false,
+            contentWindowInsets = WindowInsets(left = 44.dp, top = 24.dp, bottom = 12.dp),
+        )
+
+        val repeatDescriptions = mapOf(
+            RepeatMode.NONE to R.string.repeat_off_accessibility,
+            RepeatMode.ONE to R.string.repeat_one_accessibility,
+            RepeatMode.ALL to R.string.repeat_all_accessibility,
+        )
+        repeatDescriptions.forEach { (mode, description) ->
+            compose.runOnIdle { state = state.copy(playbackOrder = state.playbackOrder.copy(repeatMode = mode)) }
+            assertLandscapeFooterAlignment(description)
+            if (mode == RepeatMode.NONE) saveFrame("now-playing-footer-flush")
+        }
     }
 
     @Test
@@ -472,6 +523,7 @@ class PlayerNavigationUiTest {
         miniPlayerEnabled: Boolean = true,
         withArtwork: Boolean = true,
         lyricsEnabled: Boolean = false,
+        contentWindowInsets: WindowInsets? = null,
     ) {
         prepareActivity()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -494,6 +546,7 @@ class PlayerNavigationUiTest {
         )
         compose.setContent {
             LsMusicTheme(dynamicColor = false) {
+                railIndicatorColor = NavigationRailItemDefaults.colors().selectedIndicatorColor.toArgb()
                 TestViewport(viewport) {
                     val backProgress = remember { Animatable(0f) }
                     val navigate: (AppDestination) -> Unit = { state = state.withDestination(it) }
@@ -523,6 +576,7 @@ class PlayerNavigationUiTest {
                         onLyricsFontSizeSp = {}, onClearLyricsCache = {}, onListenBrainzEnabled = {},
                         onListenBrainzToken = {}, onListenBrainzMinimumSeconds = {}, onListenBrainzMinimumPercent = {},
                         onRetryPendingListens = {}, onRemovePendingListen = {}, onClearPendingListens = {},
+                        contentWindowInsets = contentWindowInsets ?: ScaffoldDefaults.contentWindowInsets,
                     )
                 }
             }
@@ -603,6 +657,75 @@ class PlayerNavigationUiTest {
     }
 
     private fun screenshot(): Bitmap = compose.onNodeWithTag("player-navigation-root").captureToImage().asAndroidBitmap()
+
+    private fun assertEqualNowPlayingGaps() {
+        val root = nodeBounds("player-navigation-root")
+        val navigation = compose.onNodeWithTag("navigation-NOW_PLAYING").assertIsDisplayed()
+            .fetchSemanticsNode().boundsInRoot.translate(-root.topLeft)
+        val slider = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.translate(-root.topLeft)
+        val image = screenshot()
+        val indicatorRows = navigation.top.roundToInt() until navigation.bottom.roundToInt()
+        val indicatorColumns = (navigation.left.roundToInt() until navigation.right.roundToInt()).filter { x ->
+            indicatorRows.any { y -> image.getPixel(x, y) == railIndicatorColor }
+        }
+        val seekRow = slider.center.y.roundToInt()
+        val seekBackground = image.getPixel(image.width - 1, seekRow)
+        val seekColumns = (slider.left.roundToInt() until slider.right.roundToInt()).filter { x ->
+            image.getPixel(x, seekRow) != seekBackground
+        }
+        val leftGap = indicatorColumns.first()
+        val centerGap = seekColumns.first() - (indicatorColumns.last() + 1)
+        val rightGap = image.width - (seekColumns.last() + 1)
+        image.recycle()
+        assertEquals("The visible gaps in pixels", listOf(leftGap, leftGap, leftGap), listOf(leftGap, centerGap, rightGap))
+    }
+
+    private fun assertLandscapeFooterAlignment(repeatDescription: Int) {
+        val image = screenshot()
+        val origin = nodeBounds("player-navigation-root").topLeft
+        val title = compose.onNodeWithText("Flight track").fetchSemanticsNode().boundsInRoot
+        val subtitle = compose.onNodeWithText("Artist · Album").fetchSemanticsNode().boundsInRoot
+        val trackInfo = Rect(title.left, title.top, title.right, subtitle.bottom).translate(-origin)
+        val play = compose.onNodeWithContentDescription(text(R.string.play))
+            .fetchSemanticsNode().boundsInRoot.translate(-origin)
+        val repeat = compose.onNodeWithContentDescription(text(repeatDescription))
+            .fetchSemanticsNode().boundsInRoot.translate(-origin)
+        val slider = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot.translate(-origin)
+        val background = image.getPixel(image.width - 1, slider.center.y.roundToInt())
+        val trackInk = paintedArea(image, trackInfo, background)
+        val repeatInk = paintedArea(image, repeat, background)
+        val sliderInk = paintedArea(image, slider, background)
+        image.recycle()
+
+        val leftInset = trackInk.left - sliderInk.left
+        val rightInset = sliderInk.right - repeatInk.right
+        assertEquals("Track text starts at the seek line", 0f, leftInset.toFloat(), 1.5f * density)
+        assertEquals("Repeat glyph ends at the seek line", 0f, rightInset.toFloat(), 1.5f * density)
+        assertEquals("Track text visual center in pixels", play.center.y, trackInk.centerY, 3f * density)
+    }
+
+    private data class PaintedArea(val left: Int, val right: Int, val centerY: Float)
+
+    private fun paintedArea(image: Bitmap, bounds: Rect, background: Int): PaintedArea {
+        var left = image.width
+        var right = -1
+        var totalContrast = 0L
+        var weightedY = 0L
+        for (y in bounds.top.roundToInt() until bounds.bottom.roundToInt()) {
+            for (x in bounds.left.roundToInt() until bounds.right.roundToInt()) {
+                val contrast = colorDifference(image.getPixel(x, y), background)
+                if (contrast == 0) continue
+                left = minOf(left, x)
+                right = maxOf(right, x)
+                totalContrast += contrast
+                weightedY += y.toLong() * contrast
+            }
+        }
+        check(totalContrast > 0) { "Expected visible content in $bounds" }
+        return PaintedArea(left, right, weightedY.toFloat() / totalContrast + .5f)
+    }
 
     private fun saveFrame(name: String) {
         val directory = File(InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir(null), "player-transition-review")

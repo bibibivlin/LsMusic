@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -66,8 +67,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -140,6 +143,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailDefaults
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
@@ -204,6 +208,7 @@ import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.PinnableContainer
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
@@ -229,6 +234,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
@@ -754,6 +760,12 @@ internal fun LsMusicContent(
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val expanded = maxWidth >= 720.dp
+        val layoutDirection = LocalLayoutDirection.current
+        val landscapeRail = if (expanded && maxWidth > maxHeight) {
+            LocalDensity.current.landscapeNavigationRailLayout(contentWindowInsets, layoutDirection)
+        } else {
+            null
+        }
         SystemBarAppearance(hasBottomNavigationBar = !expanded)
         val miniPlayerAvailable = state.preferences.miniPlayerEnabled && state.currentTrack != null
         val showMiniPlayer = miniPlayerAvailable && state.destination != AppDestination.NOW_PLAYING
@@ -764,7 +776,20 @@ internal fun LsMusicContent(
         )
         Row(Modifier.fillMaxSize()) {
             if (expanded) {
-                AppNavigationRail(state.destination, onDestination)
+                AppNavigationRail(
+                    state.destination,
+                    onDestination,
+                    width = landscapeRail?.width ?: AppNavigationRailWidth,
+                    itemWidth = landscapeRail?.itemWidth ?: AppNavigationRailItemWidth,
+                    windowInsets = if (landscapeRail != null) {
+                        contentWindowInsets.only(WindowInsetsSides.Vertical).union(
+                            WindowInsets(left = landscapeRail.startInset, right = landscapeRail.startInset)
+                                .only(WindowInsetsSides.Start),
+                        )
+                    } else {
+                        NavigationRailDefaults.windowInsets
+                    },
+                )
             }
             Scaffold(
                 modifier = Modifier.weight(1f),
@@ -784,10 +809,11 @@ internal fun LsMusicContent(
                 // apply its inset to their content and floating controls instead.
                 val bottomInset = if (expanded) padding.calculateBottomPadding() else 0.dp
                 val bottomBarInset = if (expanded) 0.dp else padding.calculateBottomPadding()
-                val layoutDirection = LocalLayoutDirection.current
+                val startInset = padding.calculateStartPadding(layoutDirection)
+                val endInset = padding.calculateEndPadding(layoutDirection)
                 Box(Modifier.fillMaxSize().padding(
-                    start = padding.calculateStartPadding(layoutDirection),
-                    end = padding.calculateEndPadding(layoutDirection),
+                    start = startInset,
+                    end = endInset,
                     bottom = bottomBarInset,
                 ).graphicsLayer {
                     // Read gesture frames in the layer, without recomposing the app or its pages.
@@ -898,6 +924,12 @@ internal fun LsMusicContent(
                                     onSeek = onSeek,
                                     onLoadLyrics = onLoadLyrics,
                                     onRetryLyrics = onRetryLyrics,
+                                    horizontalContentPadding = landscapeRail?.let { rail ->
+                                        PaddingValues(
+                                            start = (rail.startInset - startInset).coerceAtLeast(0.dp),
+                                            end = (rail.playerGap - endInset).coerceAtLeast(0.dp),
+                                        )
+                                    },
                                     volumeOverlay = { modifier ->
                                         if (state.destination == AppDestination.NOW_PLAYING) volumeOverlay(modifier)
                                     },
@@ -1024,19 +1056,58 @@ internal fun SystemBarAppearance(hasBottomNavigationBar: Boolean = true) {
     }
 }
 
+private val AppNavigationRailWidth = 132.dp
+private val AppNavigationRailItemWidth = 116.dp
+private val AppNavigationRailIconSize = 24.dp
+private val AppNavigationRailIndicatorHorizontalPadding = 32.dp
+
+private data class LandscapeNavigationRailLayout(
+    val width: Dp,
+    val itemWidth: Dp,
+    val startInset: Dp,
+    val playerGap: Dp,
+)
+
+private fun Density.landscapeNavigationRailLayout(
+    windowInsets: WindowInsets,
+    layoutDirection: LayoutDirection,
+): LandscapeNavigationRailLayout {
+    val sideInset = maxOf(windowInsets.getLeft(this, layoutDirection), windowInsets.getRight(this, layoutDirection))
+    // NavigationRailItem measures its icon and the indicator padding separately.
+    val indicatorWidth = AppNavigationRailIconSize.roundToPx() +
+        AppNavigationRailIndicatorHorizontalPadding.roundToPx()
+    val preferredItemWidth = AppNavigationRailItemWidth.roundToPx()
+    // Center the indicator on whole pixel boundaries in both the item and the rail.
+    val itemWidth = preferredItemWidth + (preferredItemWidth - indicatorWidth) % 2
+    val railContentWidth = maxOf(AppNavigationRailWidth.roundToPx() - sideInset, itemWidth)
+    val indicatorPadding = (railContentWidth - indicatorWidth + 1) / 2
+    return LandscapeNavigationRailLayout(
+        width = (sideInset + indicatorWidth + indicatorPadding * 2).toDp(),
+        itemWidth = itemWidth.toDp(),
+        startInset = sideInset.toDp(),
+        playerGap = (sideInset + indicatorPadding).toDp(),
+    )
+}
+
 @Composable
-private fun AppNavigationRail(selected: AppDestination, onDestination: (AppDestination) -> Unit) {
+private fun AppNavigationRail(
+    selected: AppDestination,
+    onDestination: (AppDestination) -> Unit,
+    width: Dp,
+    itemWidth: Dp,
+    windowInsets: WindowInsets,
+) {
     val selectedNavigationDestination = selected.navigationDestination
-    NavigationRail(Modifier.fillMaxHeight().width(132.dp)) {
+    NavigationRail(modifier = Modifier.fillMaxHeight().width(width), windowInsets = windowInsets) {
         Spacer(Modifier.height(24.dp))
         AppIcon(54.dp)
         Spacer(Modifier.height(28.dp))
         destinations.forEach { item ->
             NavigationRailItem(
-                modifier = Modifier.width(116.dp).testTag("navigation-${item.destination.name}"),
+                modifier = Modifier.width(itemWidth).testTag("navigation-${item.destination.name}"),
                 selected = selectedNavigationDestination == item.destination,
                 onClick = { onDestination(item.destination) },
-                icon = { Icon(item.icon, null) },
+                icon = { Icon(item.icon, null, Modifier.size(AppNavigationRailIconSize)) },
                 label = {
                     Text(
                         stringResource(item.destination.navigationLabelRes),
@@ -3072,6 +3143,7 @@ internal fun NowPlayingScreen(
     onSeek: (Long) -> Unit,
     onLoadLyrics: () -> Unit,
     onRetryLyrics: () -> Unit,
+    horizontalContentPadding: PaddingValues? = null,
     volumeOverlay: @Composable (Modifier) -> Unit = {},
 ) {
     val track = state.currentTrack
@@ -3105,29 +3177,43 @@ internal fun NowPlayingScreen(
         val wide = maxWidth >= 720.dp
         val canShowSideBySide = shouldShowLyricsBesideArtwork(maxWidth.value, maxHeight.value)
         val verticalPadding = if (tight) 8.dp else if (compact) 16.dp else 28.dp
-        val horizontalPadding = if (wide) 40.dp else 24.dp
-        val trackTitleStyle = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall
-        val artistStyle = if (compact) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium
-        val albumStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+        val contentPadding = horizontalContentPadding ?: PaddingValues(horizontal = if (wide) 40.dp else 24.dp)
+        val layoutDirection = LocalLayoutDirection.current
+        val contentStart = contentPadding.calculateStartPadding(layoutDirection)
+        val contentEnd = contentPadding.calculateEndPadding(layoutDirection)
+        val contentWidth = maxWidth - contentStart - contentEnd
         val primaryControlSize = if (tight) 56.dp else if (compact) 68.dp else 82.dp
         val secondaryControlSize = if (tight) 44.dp else if (compact) 50.dp else 58.dp
         val controlIconSize = if (compact) 28.dp else 30.dp
         val primaryIconSize = if (compact) 36.dp else 42.dp
+        val modeControlSize = 48.dp
+        val landscapeSecondaryControlSize = maxOf(secondaryControlSize, modeControlSize)
+        val landscapeControlSpacing = if (compact) 8.dp else 16.dp
+        val trackInfoSpacing = 24.dp
+        val minTrackInfoWidth = 144.dp
+        val landscapeControlsWidth = primaryControlSize + landscapeSecondaryControlSize * 2 +
+            modeControlSize * 2 + landscapeControlSpacing * 4
+        val showControlsBesideTrackInfo = maxWidth > maxHeight &&
+            contentWidth >= minTrackInfoWidth + trackInfoSpacing + landscapeControlsWidth
+        val sectionSpacing = if (tight) 4.dp else if (compact) 8.dp else 16.dp
+        // The repeat button has room for its touch target beyond the visible end of the seek line.
+        val repeatButtonOutset = if (showControlsBesideTrackInfo) 16.dp else 0.dp
+        val repeatMode = state.playbackOrder.repeatMode
 
         Column(
-            modifier = Modifier.fillMaxSize().padding(horizontalPadding, verticalPadding),
+            modifier = Modifier.fillMaxSize().padding(vertical = verticalPadding),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (!tight) {
                 Text(
                     stringResource(R.string.nav_now_playing),
-                    modifier = Modifier.fillMaxWidth().playerControlsEnter(40),
+                    modifier = Modifier.fillMaxWidth().padding(contentPadding).playerControlsEnter(40),
                     style = MaterialTheme.typography.headlineLarge,
                 )
                 Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
             }
             BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(contentPadding),
                 contentAlignment = Alignment.Center,
             ) {
                 val transition = updateTransition(lyricsVisible, label = "artwork-lyrics")
@@ -3224,114 +3310,167 @@ internal fun NowPlayingScreen(
                 }
                 volumeOverlay(Modifier.align(Alignment.BottomCenter).zIndex(2f))
             }
-            Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 16.dp))
-            Text(
-                track.title,
-                modifier = Modifier.fillMaxWidth().playerControlsEnter(),
-                style = trackTitleStyle,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                track.creator.ifBlank { stringResource(R.string.unknown_artist) },
-                modifier = Modifier.fillMaxWidth().playerControlsEnter(120),
-                style = artistStyle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                track.album.ifBlank { stringResource(R.string.unknown_album) },
-                modifier = Modifier.fillMaxWidth().playerControlsEnter(140),
-                style = albumStyle,
-                color = MaterialTheme.colorScheme.outline,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(if (tight) 4.dp else if (compact) 8.dp else 16.dp))
-            PlaybackProgress(
-                positionMs = state.positionMs,
-                durationMs = state.durationMs,
-                isPlaying = state.playbackState == RemotePlaybackState.PLAYING,
-                playbackGeneration = state.playbackGeneration,
-                seekGeneration = state.seekGeneration,
-                queueId = state.currentQueueItem?.queueId,
-                rendererId = state.selectedRendererId,
-                durationFallback = track.duration ?: "--:--",
-                onSeek = onSeek,
-            )
-            Spacer(Modifier.height(if (tight) 2.dp else if (compact) 6.dp else 12.dp))
+            Spacer(Modifier.height(sectionSpacing))
+            if (!showControlsBesideTrackInfo) {
+                NowPlayingTrackInfo(track, compact = compact, modifier = Modifier.padding(contentPadding))
+                Spacer(Modifier.height(sectionSpacing))
+            }
+            Column(Modifier.fillMaxWidth().padding(contentPadding)) {
+                PlaybackProgress(
+                    positionMs = state.positionMs,
+                    durationMs = state.durationMs,
+                    isPlaying = state.playbackState == RemotePlaybackState.PLAYING,
+                    playbackGeneration = state.playbackGeneration,
+                    seekGeneration = state.seekGeneration,
+                    queueId = state.currentQueueItem?.queueId,
+                    rendererId = state.selectedRendererId,
+                    durationFallback = track.duration ?: "--:--",
+                    extendTrackToEdges = horizontalContentPadding != null,
+                    onSeek = onSeek,
+                )
+            }
+            Spacer(Modifier.height(if (showControlsBesideTrackInfo) 8.dp else if (tight) 2.dp else if (compact) 6.dp else 12.dp))
             Row(
-                modifier = Modifier.playerControlsEnter(180),
+                modifier = Modifier.fillMaxWidth().padding(
+                    start = contentStart,
+                    end = (contentEnd - repeatButtonOutset).coerceAtLeast(0.dp),
+                ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(trackInfoSpacing, Alignment.CenterHorizontally),
             ) {
-                IconButton(onClick = onToggleShuffle) {
-                    Icon(
-                        if (state.playbackOrder.shuffleEnabled) {
-                            Icons.Rounded.Shuffle
-                        } else {
-                            Icons.Rounded.FormatListNumbered
-                        },
-                        if (state.playbackOrder.shuffleEnabled) {
-                            stringResource(R.string.shuffle_on_accessibility)
-                        } else {
-                            stringResource(R.string.shuffle_off_accessibility)
-                        },
-                        tint = if (state.playbackOrder.shuffleEnabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                if (showControlsBesideTrackInfo) {
+                    NowPlayingTrackInfo(
+                        track,
+                        compact = compact,
+                        besideControls = true,
+                        modifier = Modifier.weight(1f).padding(top = 8.dp),
                     )
                 }
-                FilledTonalIconButton(
-                    onClick = onPrevious,
-                    enabled = state.currentQueueIndex > 0,
-                    modifier = Modifier.size(secondaryControlSize),
+                val modeControlModifier = if (showControlsBesideTrackInfo) Modifier.size(modeControlSize) else Modifier
+                val skipControlSize = if (showControlsBesideTrackInfo) landscapeSecondaryControlSize else secondaryControlSize
+                val controlSpacing = if (showControlsBesideTrackInfo) landscapeControlSpacing else if (compact) 6.dp else 14.dp
+                Row(
+                    modifier = Modifier.playerControlsEnter(180),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(controlSpacing),
                 ) {
-                    Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous_track), Modifier.size(controlIconSize))
-                }
-                FilledIconButton(onClick = onTogglePlayback, modifier = Modifier.size(primaryControlSize)) {
-                    AnimatedContent(state.playbackState, label = "play pause") { playback ->
+                    IconButton(onClick = onToggleShuffle, modifier = modeControlModifier) {
                         Icon(
-                            if (playback == RemotePlaybackState.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            if (playback == RemotePlaybackState.PLAYING) stringResource(R.string.pause) else stringResource(R.string.play),
-                            Modifier.size(primaryIconSize),
+                            if (state.playbackOrder.shuffleEnabled) {
+                                Icons.Rounded.Shuffle
+                            } else {
+                                Icons.Rounded.FormatListNumbered
+                            },
+                            if (state.playbackOrder.shuffleEnabled) {
+                                stringResource(R.string.shuffle_on_accessibility)
+                            } else {
+                                stringResource(R.string.shuffle_off_accessibility)
+                            },
+                            tint = if (state.playbackOrder.shuffleEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    FilledTonalIconButton(
+                        onClick = onPrevious,
+                        enabled = state.currentQueueIndex > 0,
+                        modifier = Modifier.size(skipControlSize),
+                    ) {
+                        Icon(Icons.Rounded.SkipPrevious, stringResource(R.string.previous_track), Modifier.size(controlIconSize))
+                    }
+                    FilledIconButton(onClick = onTogglePlayback, modifier = Modifier.size(primaryControlSize)) {
+                        AnimatedContent(state.playbackState, label = "play pause") { playback ->
+                            Icon(
+                                if (playback == RemotePlaybackState.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                if (playback == RemotePlaybackState.PLAYING) stringResource(R.string.pause) else stringResource(R.string.play),
+                                Modifier.size(primaryIconSize),
+                            )
+                        }
+                    }
+                    FilledTonalIconButton(
+                        onClick = onNext,
+                        enabled = canSelectNextTrack(state.queue, state.currentQueueIndex, state.playbackOrder),
+                        modifier = Modifier.size(skipControlSize),
+                    ) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.next_track), Modifier.size(controlIconSize)) }
+                    IconButton(onClick = onCycleRepeat, modifier = modeControlModifier) {
+                        Icon(
+                            when (repeatMode) {
+                                RepeatMode.NONE -> Icons.Rounded.SyncDisabled
+                                RepeatMode.ONE -> Icons.Rounded.RepeatOne
+                                RepeatMode.ALL -> Icons.Rounded.Repeat
+                            },
+                            when (repeatMode) {
+                                RepeatMode.NONE -> stringResource(R.string.repeat_off_accessibility)
+                                RepeatMode.ONE -> stringResource(R.string.repeat_one_accessibility)
+                                RepeatMode.ALL -> stringResource(R.string.repeat_all_accessibility)
+                            },
+                            modifier = if (showControlsBesideTrackInfo && repeatMode != RepeatMode.NONE) {
+                                Modifier.offset(x = (-1).dp)
+                            } else {
+                                Modifier
+                            },
+                            tint = if (repeatMode == RepeatMode.NONE) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                         )
                     }
                 }
-                FilledTonalIconButton(
-                    onClick = onNext,
-                    enabled = canSelectNextTrack(state.queue, state.currentQueueIndex, state.playbackOrder),
-                    modifier = Modifier.size(secondaryControlSize),
-                ) { Icon(Icons.Rounded.SkipNext, stringResource(R.string.next_track), Modifier.size(controlIconSize)) }
-                IconButton(onClick = onCycleRepeat) {
-                    Icon(
-                        when (state.playbackOrder.repeatMode) {
-                            RepeatMode.NONE -> Icons.Rounded.SyncDisabled
-                            RepeatMode.ONE -> Icons.Rounded.RepeatOne
-                            RepeatMode.ALL -> Icons.Rounded.Repeat
-                        },
-                        when (state.playbackOrder.repeatMode) {
-                            RepeatMode.NONE -> stringResource(R.string.repeat_off_accessibility)
-                            RepeatMode.ONE -> stringResource(R.string.repeat_one_accessibility)
-                            RepeatMode.ALL -> stringResource(R.string.repeat_all_accessibility)
-                        },
-                        tint = if (state.playbackOrder.repeatMode == RepeatMode.NONE) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                    )
-                }
             }
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingTrackInfo(
+    track: MediaEntry,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
+    besideControls: Boolean = false,
+) {
+    val textAlign = if (besideControls) TextAlign.Start else TextAlign.Center
+    val artist = track.creator.ifBlank { stringResource(R.string.unknown_artist) }
+    val album = track.album.ifBlank { stringResource(R.string.unknown_album) }
+    Column(modifier) {
+        Text(
+            track.title,
+            modifier = Modifier.fillMaxWidth().playerControlsEnter(),
+            style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = textAlign,
+            maxLines = if (besideControls) 1 else 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (besideControls) "$artist · $album" else artist,
+            modifier = Modifier.fillMaxWidth().playerControlsEnter(120),
+            style = if (besideControls) {
+                MaterialTheme.typography.bodyMedium
+            } else if (compact) {
+                MaterialTheme.typography.bodyLarge
+            } else {
+                MaterialTheme.typography.titleMedium
+            },
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = textAlign,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!besideControls) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                album,
+                modifier = Modifier.fillMaxWidth().playerControlsEnter(140),
+                style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.outline,
+                textAlign = textAlign,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -3346,6 +3485,7 @@ private fun PlaybackProgress(
     queueId: String?,
     rendererId: String?,
     durationFallback: String,
+    extendTrackToEdges: Boolean,
     onSeek: (Long) -> Unit,
 ) {
     val interpolator = remember(playbackGeneration, queueId, rendererId) {
@@ -3374,6 +3514,7 @@ private fun PlaybackProgress(
             positionMs = displayedPosition,
             durationMs = durationMs,
             isPlaying = isPlaying,
+            extendTrackToEdges = extendTrackToEdges,
             onSeek = { target ->
                 displayedPosition.longValue = interpolator.seekImmediately(target, durationMs)
                 onSeek(target)
@@ -3396,11 +3537,14 @@ private fun PlaybackTimeLabels(positionMs: State<Long>, durationMs: Long, durati
     }
 }
 
+private val PlaybackSeekThumbWidth = 4.dp
+
 @Composable
 private fun PlaybackSlider(
     positionMs: State<Long>,
     durationMs: Long,
     isPlaying: Boolean,
+    extendTrackToEdges: Boolean,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -3426,7 +3570,7 @@ private fun PlaybackSlider(
         modifier = modifier.fillMaxWidth(),
         thumb = {
             Surface(
-                modifier = Modifier.size(width = 4.dp, height = 28.dp),
+                modifier = Modifier.size(width = PlaybackSeekThumbWidth, height = 28.dp),
                 shape = RoundedCornerShape(2.dp),
                 color = if (durationMs > 0L) {
                     MaterialTheme.colorScheme.primary
@@ -3436,9 +3580,22 @@ private fun PlaybackSlider(
             ) {}
         },
         track = { sliderState ->
+            val trackLayout = if (extendTrackToEdges) {
+                Modifier.layout { measurable, constraints ->
+                    // Slider measures the track between the thumb centers at both endpoints.
+                    val thumbWidth = PlaybackSeekThumbWidth.roundToPx()
+                    val extendedWidth = constraints.maxWidth + thumbWidth
+                    val track = measurable.measure(constraints.copy(minWidth = extendedWidth, maxWidth = extendedWidth))
+                    layout(constraints.maxWidth, track.height) {
+                        track.placeRelative(-thumbWidth / 2, 0)
+                    }
+                }
+            } else {
+                Modifier
+            }
             LinearWavyProgressIndicator(
                 progress = { sliderState.value },
-                modifier = Modifier.fillMaxWidth().height(12.dp),
+                modifier = Modifier.fillMaxWidth().height(12.dp).then(trackLayout),
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant,
                 stopSize = 0.dp,
