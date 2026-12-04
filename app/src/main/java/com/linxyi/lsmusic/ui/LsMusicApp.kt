@@ -210,6 +210,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
@@ -337,6 +338,10 @@ private const val ALBUM_ART_PREFETCH_SCREENS = 2
 private const val MAX_ACTIVE_ART_PREFETCHES = 4
 private const val ALBUM_ART_PREFETCH_RESUME_DELAY_MS = 150L
 private val LargeSquareContentMaxSize = 360.dp
+private val WideStatusCardMinWidth = 400.dp
+private val WideStatusCardMaxWidth = 520.dp
+private val StatusCardTrailingActionMinWidth = 560.dp
+private val StatusCardTrailingActionMaxWidth = 640.dp
 private val DefaultScreenBottomPadding = 32.dp
 private val MiniPlayerHeight = 68.dp
 private val MiniPlayerBottomSpacing = 12.dp
@@ -1386,6 +1391,12 @@ internal fun LibraryDirectoryScreen(
         modifier = modifier,
     ) { fastScrollGestures ->
         val gridSpacing = 12.dp
+        val headerTop = topInset + 24.dp
+        var titleHeightPx by remember { mutableIntStateOf(0) }
+        var breadcrumbsHeightPx by remember { mutableIntStateOf(0) }
+        val breadcrumbsModifier = Modifier.testTag("library-breadcrumbs")
+            .onSizeChanged { breadcrumbsHeightPx = it.height }
+        val titleSlotBottom = headerTop + statusTitleSlotHeight()
         val pinnedSearchTopPx = with(density) { (topInset + LibraryFloatingSearchTop).roundToPx() }
         val floatingSearchTopPx = remember(gridState, pinnedSearchTopPx) {
             derivedStateOf {
@@ -1424,7 +1435,7 @@ internal fun LibraryDirectoryScreen(
                 .testTag("library-directory-entries"),
             contentPadding = PaddingValues(
                 start = 20.dp,
-                top = topInset + 24.dp,
+                top = headerTop,
                 end = 20.dp,
                 bottom = bottomContentPadding,
             ),
@@ -1432,7 +1443,11 @@ internal fun LibraryDirectoryScreen(
             horizontalArrangement = Arrangement.spacedBy(gridSpacing),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }, contentType = "library-header") {
-                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineLarge)
+                Text(
+                    stringResource(R.string.app_name),
+                    modifier = Modifier.onSizeChanged { titleHeightPx = it.height },
+                    style = MaterialTheme.typography.headlineLarge,
+                )
             }
             item(span = { GridItemSpan(maxLineSpan) }, contentType = "library-header") {
                 Box(Modifier.fillMaxWidth().height(LibrarySearchControlHeight).testTag("library-inline-search-slot")) {
@@ -1461,7 +1476,7 @@ internal fun LibraryDirectoryScreen(
             }
             item(span = { GridItemSpan(maxLineSpan) }, contentType = "library-header") {
                 if (isAlbumCollection) {
-                    Column(modifier = Modifier.testTag("library-breadcrumbs"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(modifier = breadcrumbsModifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (state.path.size > 1) {
                                 FilledTonalIconButton(onClick = { onNavigateTo(state.path.lastIndex - 1) }) {
@@ -1480,7 +1495,7 @@ internal fun LibraryDirectoryScreen(
                         )
                     }
                 } else {
-                    Row(modifier = Modifier.testTag("library-breadcrumbs"), verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = breadcrumbsModifier, verticalAlignment = Alignment.CenterVertically) {
                         if (state.path.size > 1) {
                             FilledTonalIconButton(onClick = { onNavigateTo(state.path.lastIndex - 1) }) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back_to_parent))
@@ -1499,22 +1514,28 @@ internal fun LibraryDirectoryScreen(
                 }
             }
 
-            if (contentStatus == LibraryContentStatus.LOADING) {
-                item(span = { GridItemSpan(maxLineSpan) }, contentType = "library-loading") {
-                    val headerBottom = gridState.layoutInfo.visibleItemsInfo
-                        .firstOrNull { it.index == LIBRARY_GRID_HEADER_COUNT - 1 }
-                        ?.let { it.offset.y + it.size.height + gridState.layoutInfo.beforeContentPadding }
-                    val remainingHeight = headerBottom?.let { bottom ->
-                        maxHeight - with(density) { bottom.toDp() } - bottomContentPadding - gridSpacing
-                    } ?: 0.dp
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(remainingHeight.coerceAtLeast(48.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        LoadingPanel(
-                            stringResource(R.string.loading_music_library),
-                            compact = remainingHeight < 96.dp,
-                        )
+            if (contentStatus != LibraryContentStatus.CONTENT) {
+                item(key = "library-status", span = { GridItemSpan(maxLineSpan) }, contentType = "library-status") {
+                    val headerBottom = with(density) {
+                        (headerTop.roundToPx() + titleHeightPx + LibrarySearchControlHeight.roundToPx() +
+                            breadcrumbsHeightPx + gridSpacing.roundToPx() * LIBRARY_GRID_HEADER_COUNT).toDp()
+                    }
+                    val contentBottom = maxHeight - bottomContentPadding
+                    if (contentStatus == LibraryContentStatus.LOADING) {
+                        val remainingHeight = contentBottom - headerBottom
+                        Box(
+                            modifier = Modifier.fillMaxWidth().height(remainingHeight.coerceAtLeast(48.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            LoadingPanel(
+                                stringResource(R.string.loading_music_library),
+                                compact = remainingHeight < 96.dp,
+                            )
+                        }
+                    } else {
+                        StatusPanelSlot(headerBottom, contentBottom, titleSlotBottom) { availableHeight ->
+                            LibraryEmptyPanel(contentStatus, query.isNotBlank(), availableHeight, onOpenSettings)
+                        }
                     }
                 }
             }
@@ -1562,53 +1583,6 @@ internal fun LibraryDirectoryScreen(
             }
         }
 
-        if (contentStatus != LibraryContentStatus.CONTENT && contentStatus != LibraryContentStatus.LOADING) {
-            CenteredStatusLayout(
-                title = stringResource(R.string.app_name),
-                modifier = Modifier.padding(top = topInset),
-                showTitle = false,
-            ) {
-                when (contentStatus) {
-                    LibraryContentStatus.LOADING -> Unit
-                    LibraryContentStatus.NO_SERVER -> {
-                        EmptyPanel(
-                            icon = Icons.Rounded.Devices,
-                            title = stringResource(R.string.library_not_found_title),
-                            body = stringResource(R.string.library_not_found_body),
-                            action = stringResource(R.string.open_device_settings),
-                            onAction = onOpenSettings,
-                        )
-                    }
-                    LibraryContentStatus.SERVER_UNAVAILABLE -> {
-                        EmptyPanel(
-                            icon = Icons.Rounded.Devices,
-                            title = stringResource(R.string.library_unavailable_title),
-                            body = stringResource(R.string.library_unavailable_body),
-                            action = stringResource(R.string.open_device_settings),
-                            onAction = onOpenSettings,
-                        )
-                    }
-                    LibraryContentStatus.LOAD_FAILED -> {
-                        EmptyPanel(
-                            icon = Icons.Rounded.MusicNote,
-                            title = stringResource(R.string.library_load_failed_title),
-                            body = stringResource(R.string.library_load_failed_body),
-                            action = stringResource(R.string.open_device_settings),
-                            onAction = onOpenSettings,
-                        )
-                    }
-                    LibraryContentStatus.EMPTY -> {
-                        EmptyPanel(
-                            icon = Icons.Rounded.MusicNote,
-                            title = stringResource(if (query.isBlank()) R.string.empty_directory_title else R.string.no_matching_music_title),
-                            body = stringResource(if (query.isBlank()) R.string.empty_directory_body else R.string.no_matching_music_body),
-                        )
-                    }
-                    LibraryContentStatus.CONTENT -> Unit
-                }
-            }
-        }
-
         LibraryFloatingSearch(
             expanded = floatingSearchExpanded,
             showButton = showFloatingSearchButton,
@@ -1641,6 +1615,38 @@ internal fun LibraryDirectoryScreen(
                 .libraryFloatingSearchOverlay(),
         )
     }
+}
+
+@Composable
+private fun LibraryEmptyPanel(
+    status: LibraryContentStatus,
+    hasQuery: Boolean,
+    availableHeight: Dp,
+    onOpenSettings: () -> Unit,
+) {
+    val (title, body) = when (status) {
+        LibraryContentStatus.NO_SERVER -> R.string.library_not_found_title to R.string.library_not_found_body
+        LibraryContentStatus.SERVER_UNAVAILABLE -> R.string.library_unavailable_title to R.string.library_unavailable_body
+        LibraryContentStatus.LOAD_FAILED -> R.string.library_load_failed_title to R.string.library_load_failed_body
+        LibraryContentStatus.EMPTY -> if (hasQuery) {
+            R.string.no_matching_music_title to R.string.no_matching_music_body
+        } else {
+            R.string.empty_directory_title to R.string.empty_directory_body
+        }
+        LibraryContentStatus.LOADING, LibraryContentStatus.CONTENT -> return
+    }
+    EmptyPanel(
+        icon = if (status == LibraryContentStatus.NO_SERVER || status == LibraryContentStatus.SERVER_UNAVAILABLE) {
+            Icons.Rounded.Devices
+        } else {
+            Icons.Rounded.MusicNote
+        },
+        title = stringResource(title),
+        body = stringResource(body),
+        action = if (status == LibraryContentStatus.EMPTY) null else stringResource(R.string.open_device_settings),
+        onAction = onOpenSettings,
+        availableHeight = availableHeight,
+    )
 }
 
 @Composable
@@ -2925,11 +2931,16 @@ private fun QueueScreen(
         CenteredStatusLayout(
             title = stringResource(R.string.queue_up_next),
             modifier = Modifier.padding(top = topInset),
+            bottomContentPadding = bottomContentPadding,
             supportingContent = {
                 Text(pluralStringResource(R.plurals.queue_summary, 0, 0), color = MaterialTheme.colorScheme.onSurfaceVariant)
             },
-        ) {
-            EmptyPanel(Icons.AutoMirrored.Rounded.PlaylistPlay, stringResource(R.string.queue_empty))
+        ) { availableHeight ->
+            EmptyPanel(
+                Icons.AutoMirrored.Rounded.PlaylistPlay,
+                stringResource(R.string.queue_empty),
+                availableHeight = availableHeight,
+            )
         }
         return
     }
@@ -3149,8 +3160,12 @@ internal fun NowPlayingScreen(
     val track = state.currentTrack
     if (track == null) {
         Box(modifier.fillMaxSize()) {
-            CenteredStatusLayout(title = stringResource(R.string.nav_now_playing)) {
-                EmptyPanel(Icons.Rounded.Album, stringResource(R.string.no_current_track))
+            CenteredStatusLayout(title = stringResource(R.string.nav_now_playing)) { availableHeight ->
+                EmptyPanel(
+                    Icons.Rounded.Album,
+                    stringResource(R.string.no_current_track),
+                    availableHeight = availableHeight,
+                )
             }
             volumeOverlay(Modifier.align(Alignment.BottomCenter))
         }
@@ -3935,28 +3950,70 @@ internal fun AppIcon(size: Dp) {
     )
 }
 
-// The status center depends only on the large title and the Scaffold's navigation inset.
-// Search, breadcrumbs and queue counts remain independent of this shared coordinate space.
 @Composable
-internal fun CenteredStatusLayout(
+private fun statusTitleSlotHeight(): Dp = with(LocalDensity.current) {
+    MaterialTheme.typography.headlineLarge.lineHeight.toDp() + 8.dp
+}
+
+@Composable
+private fun CenteredStatusLayout(
     title: String,
     modifier: Modifier = Modifier,
-    showTitle: Boolean = true,
+    bottomContentPadding: Dp = DefaultScreenBottomPadding,
     supportingContent: @Composable () -> Unit = {},
-    content: @Composable () -> Unit,
+    content: @Composable (Dp) -> Unit,
 ) {
-    Column(modifier.fillMaxSize().padding(start = 20.dp, top = 24.dp, end = 20.dp)) {
-        // Font fallback can give Chinese and Latin titles different measured heights.
-        // A shared scalable title slot keeps those metrics out of the status position.
-        Box(Modifier.fillMaxWidth().height(with(LocalDensity.current) {
-            MaterialTheme.typography.headlineLarge.lineHeight.toDp() + 8.dp
-        })) {
-            if (showTitle) Text(title, style = MaterialTheme.typography.headlineLarge)
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val titleTop = 24.dp
+        val titleHeight = statusTitleSlotHeight()
+        val contentBottom = maxHeight - bottomContentPadding
+        val gap = 12.dp
+        val density = LocalDensity.current
+        val scrollState = rememberScrollState()
+        var headerHeightPx by remember { mutableIntStateOf(0) }
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .protectTopEdge(scrollState, titleTop)
+                .verticalScroll(scrollState)
+                .padding(start = 20.dp, top = titleTop, end = 20.dp, bottom = bottomContentPadding),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            Column(Modifier.onSizeChanged { headerHeightPx = it.height }) {
+                Text(
+                    title,
+                    modifier = Modifier.heightIn(min = titleHeight),
+                    style = MaterialTheme.typography.headlineLarge,
+                )
+                supportingContent()
+            }
+            val headerBottom = with(density) { (titleTop.roundToPx() + headerHeightPx + gap.roundToPx()).toDp() }
+            StatusPanelSlot(headerBottom, contentBottom, titleTop + titleHeight, content)
         }
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { content() }
-            supportingContent()
+    }
+}
+
+@Composable
+private fun StatusPanelSlot(
+    headerBottom: Dp,
+    contentBottom: Dp,
+    titleSlotBottom: Dp,
+    content: @Composable (Dp) -> Unit,
+) {
+    val availableHeight = (contentBottom - headerBottom).coerceAtLeast(0.dp)
+    Box(Modifier.fillMaxWidth().layout { measurable, constraints ->
+        val panel = measurable.measure(constraints)
+        val height = maxOf(panel.height, availableHeight.roundToPx())
+        val preferredSquareSize = minOf(constraints.maxWidth, LargeSquareContentMaxSize.roundToPx())
+        // Keep the shared center on tall screens, clamped to the space below the real header.
+        val center = if (availableHeight.roundToPx() >= preferredSquareSize) {
+            ((contentBottom + titleSlotBottom) / 2 - headerBottom).roundToPx()
+        } else {
+            height / 2
         }
+        val top = (center - panel.height / 2).coerceIn(0, height - panel.height)
+        layout(panel.width, height) { panel.placeRelative(0, top) }
+    }) {
+        content(availableHeight)
     }
 }
 
@@ -3967,39 +4024,80 @@ private fun EmptyPanel(
     body: String? = null,
     action: String? = null,
     onAction: () -> Unit = {},
+    availableHeight: Dp = Dp.Infinity,
 ) {
     BoxWithConstraints(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
-        val cardSize = minOf(maxWidth, maxHeight, LargeSquareContentMaxSize)
+        val squareSize = minOf(maxWidth, LargeSquareContentMaxSize)
+        val compact = minOf(maxHeight, availableHeight) < squareSize
+        val sideBySide = compact && maxWidth >= WideStatusCardMinWidth
+        val trailingAction = sideBySide && action != null && maxWidth >= StatusCardTrailingActionMinWidth
+        val cardModifier = if (sideBySide) {
+            Modifier.widthIn(max = if (trailingAction) StatusCardTrailingActionMaxWidth else WideStatusCardMaxWidth)
+        } else {
+            Modifier.width(squareSize).heightIn(min = if (compact) 0.dp else squareSize)
+        }
+        val badge: @Composable () -> Unit = {
+            val iconSize = if (sideBySide) 28.dp else 36.dp
+            Surface(
+                modifier = Modifier.testTag("empty-status-icon"),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+            ) {
+                Icon(
+                    icon,
+                    null,
+                    Modifier.padding(iconSize / 2).size(iconSize),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+        }
+        val message: @Composable (Modifier) -> Unit = { modifier ->
+            val textAlign = if (sideBySide) TextAlign.Start else TextAlign.Center
+            Column(
+                modifier,
+                horizontalAlignment = if (sideBySide) Alignment.Start else Alignment.CenterHorizontally,
+            ) {
+                Text(title, style = MaterialTheme.typography.titleLarge, textAlign = textAlign)
+                if (!body.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(body, textAlign = textAlign, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (action != null && !trailingAction) {
+                    Spacer(Modifier.height(if (compact) 12.dp else 22.dp))
+                    Button(onClick = onAction) { Text(action) }
+                }
+            }
+        }
         Surface(
-            modifier = Modifier.size(cardSize).testTag("empty-status-card"),
+            modifier = cardModifier.testTag("empty-status-card"),
             shape = RoundedCornerShape(34.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
-            Column(
-                Modifier.padding(horizontal = 28.dp, vertical = 42.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                    Icon(
-                        icon,
-                        null,
-                        Modifier.padding(18.dp).size(36.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
+            if (sideBySide) {
+                Row(
+                    Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    badge()
+                    message(Modifier.weight(1f, fill = false))
+                    if (action != null && trailingAction) {
+                        Button(onClick = onAction, modifier = Modifier.widthIn(max = 180.dp)) {
+                            Text(action, textAlign = TextAlign.Center)
+                        }
+                    }
                 }
-                Spacer(Modifier.height(18.dp))
-                Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                if (!body.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(body, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (action != null) {
-                    Spacer(Modifier.height(22.dp))
-                    Button(onClick = onAction) { Text(action) }
+            } else {
+                Column(
+                    Modifier.padding(horizontal = 28.dp, vertical = if (compact) 20.dp else 42.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically),
+                ) {
+                    badge()
+                    message(Modifier)
                 }
             }
         }

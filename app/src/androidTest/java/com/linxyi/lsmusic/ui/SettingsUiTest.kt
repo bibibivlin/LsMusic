@@ -4,17 +4,23 @@ import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import android.graphics.Bitmap
 import android.content.res.Configuration
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -106,8 +112,11 @@ class SettingsUiTest {
     @Test
     fun emptyCardsKeepTheSameBoundsAcrossMainDestinations() {
         state = state.copy(destination = AppDestination.LIBRARY)
-        render(locale = Locale.SIMPLIFIED_CHINESE)
+        render(locale = Locale.SIMPLIFIED_CHINESE, viewport = DpSize(412.dp, 892.dp))
         val expected = compose.onNodeWithTag("empty-status-card").fetchSemanticsNode().boundsInRoot
+        val icon = compose.onNodeWithTag("empty-status-icon").fetchSemanticsNode().boundsInRoot
+        val title = compose.onNodeWithText(text(R.string.library_not_found_title)).fetchSemanticsNode().boundsInRoot
+        assertTrue(icon.bottom < title.top)
         screenshot("empty-library")
         listOf(AppDestination.QUEUE, AppDestination.NOW_PLAYING).forEach { destination ->
             compose.runOnIdle { state = state.copy(destination = destination) }
@@ -117,6 +126,64 @@ class SettingsUiTest {
             assertEquals(expected.left, actual.left, 1f)
             screenshot("empty-${destination.name.lowercase()}")
         }
+    }
+
+    @Test
+    fun shortWideEmptyCardsStayBelowHeadersAndLayOutHorizontally() {
+        state = state.copy(destination = AppDestination.LIBRARY, selectedServerId = "offline")
+        val viewportSize = DpSize(920.dp, 400.dp)
+        val bottomInset = 24.dp
+        render(
+            locale = Locale.SIMPLIFIED_CHINESE,
+            viewport = viewportSize,
+            contentInsets = WindowInsets(top = 24.dp, bottom = bottomInset),
+        )
+        val viewport = compose.onNodeWithTag("library-directory-entries").fetchSemanticsNode().boundsInRoot
+        val search = compose.onNodeWithTag("library-inline-search-input").fetchSemanticsNode().boundsInRoot
+        val breadcrumbs = compose.onNodeWithTag("library-breadcrumbs").fetchSemanticsNode().boundsInRoot
+        val safeBottom = viewport.bottom - viewport.height * (bottomInset / viewportSize.height)
+        screenshot("empty-library-landscape")
+        val libraryCard = assertHorizontalStatusCard(
+            R.string.library_unavailable_title, maxOf(search.bottom, breadcrumbs.bottom), safeBottom,
+        )
+        val settingsButton = compose.onNode(hasText(text(R.string.open_device_settings)) and hasClickAction())
+            .assertIsDisplayed()
+        val sidePadding = libraryCard.right - settingsButton.fetchSemanticsNode().boundsInRoot.right
+        settingsButton.performClick()
+
+        compose.runOnIdle {
+            assertEquals(AppDestination.SETTINGS, state.destination)
+            state = state.copy(destination = AppDestination.QUEUE)
+        }
+        val summary = compose.onNodeWithText(resourceContext.resources.getQuantityString(R.plurals.queue_summary, 0, 0))
+            .fetchSemanticsNode().boundsInRoot
+        screenshot("empty-queue-landscape")
+        val queueCard = assertHorizontalStatusCard(R.string.queue_empty, summary.bottom, safeBottom)
+        val queueIcon = compose.onNodeWithTag("empty-status-icon").fetchSemanticsNode().boundsInRoot
+        val queueMessage = compose.onNodeWithText(text(R.string.queue_empty)).fetchSemanticsNode().boundsInRoot
+        assertEquals("Padding before the queue icon", sidePadding, queueIcon.left - queueCard.left, 1f)
+        assertEquals("Padding after the queue message", sidePadding, queueCard.right - queueMessage.right, 1f)
+    }
+
+    @Test
+    fun shortNarrowLibraryCanScrollToTheEmptyCardActionAtLargeFontSize() {
+        state = state.copy(destination = AppDestination.LIBRARY, selectedServerId = "offline")
+        render(fontScale = 1.7f, viewport = DpSize(360.dp, 430.dp))
+
+        val action = text(R.string.open_device_settings)
+        compose.onNodeWithTag("library-directory-entries").performScrollToNode(hasText(action))
+        compose.onNodeWithText(action).assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(AppDestination.SETTINGS, state.destination) }
+    }
+
+    private fun assertHorizontalStatusCard(title: Int, headerBottom: Float, safeBottom: Float): Rect {
+        val card = compose.onNodeWithTag("empty-status-card").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val icon = compose.onNodeWithTag("empty-status-icon").fetchSemanticsNode().boundsInRoot
+        val message = compose.onNodeWithText(text(title)).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("The card should start below the header", card.top >= headerBottom)
+        assertTrue("The card ends at ${card.bottom}, below the safe bottom at $safeBottom", card.bottom <= safeBottom + 1f)
+        assertTrue("The icon should sit beside the message", icon.right < message.left && icon.bottom > message.top)
+        return card
     }
 
     @Test
@@ -552,13 +619,15 @@ class SettingsUiTest {
         locale: Locale? = null,
         darkTheme: Boolean? = null,
         dynamicColor: Boolean = false,
+        viewport: DpSize? = null,
+        contentInsets: WindowInsets? = null,
     ) {
         if (locale != null) {
             resourceContext = resourceContext.createConfigurationContext(
                 Configuration(resourceContext.resources.configuration).apply { setLocale(locale) },
             )
         }
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             val density = LocalDensity.current
             CompositionLocalProvider(
                 LocalContext provides resourceContext,
@@ -570,6 +639,7 @@ class SettingsUiTest {
                 LsMusicContent(
                     state = state,
                     snackbar = remember { SnackbarHostState() },
+                    contentWindowInsets = contentInsets ?: ScaffoldDefaults.contentWindowInsets,
                     onDestination = { state = state.copy(destination = it) },
                     onOpenNowPlayingFromMiniPlayer = { state = state.copy(destination = AppDestination.NOW_PLAYING) },
                     onRefresh = {}, onSelectServer = {}, onSelectRenderer = { state = state.copy(selectedRendererId = it) },
@@ -611,6 +681,13 @@ class SettingsUiTest {
                     onCancelSleepTimer = { state = state.copy(sleepTimer = SleepTimerState()) },
                 )
             }
+            }
+        }
+        compose.setContent {
+            if (viewport == null) {
+                content()
+            } else {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(viewport), content)
             }
         }
     }
