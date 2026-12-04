@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -83,7 +85,7 @@ class LibraryLayoutUiTest {
 
         compose.onNodeWithContentDescription(text(R.string.search_current_directory))
             .assertIsDisplayed()
-            .performClick()
+            .performTouchInput { click() }
 
         compose.onNodeWithTag("library-floating-search-input").assertIsDisplayed()
     }
@@ -105,8 +107,107 @@ class LibraryLayoutUiTest {
 
         compose.onNodeWithContentDescription(text(R.string.search_current_directory))
             .assertIsDisplayed()
-            .performClick()
+            .performTouchInput { click() }
         compose.onNodeWithTag("library-floating-search-input").assertIsDisplayed()
+    }
+
+    @Test
+    fun listFastScrollRailMovesWhileTheThumbFollowsTheFinger() {
+        setLibraryContent()
+        assertDynamicRailKeepsItsGripThroughBothEnds()
+    }
+
+    @Test
+    fun gridFastScrollRailMovesWhileTheThumbFollowsTheFinger() {
+        setLibraryContent()
+        compose.onNodeWithContentDescription(text(R.string.switch_to_grid)).performClick()
+        assertDynamicRailKeepsItsGripThroughBothEnds()
+    }
+
+    @Test
+    fun draggingPastTheOriginalRailStartDoesNotJumpWhenGrabbedNearby() {
+        setLibraryContent()
+        val directory = compose.onNodeWithTag("library-directory-entries")
+        val viewport = directory.fetchSemanticsNode().boundsInRoot
+        val scroller = compose.onNodeWithContentDescription(text(R.string.fast_scroll_library))
+        val expandedTop = fastScrollTrackBounds().top
+        val thumbHeight = fastScrollThumbBounds().height
+        directory.performScrollToIndex(50)
+        val collapsed = fastScrollTrackBounds()
+        val fraction = (expandedTop + thumbHeight * 0.25f - collapsed.top) / (collapsed.height - thumbHeight)
+        scroller.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(fraction)) }
+        val start = fastScrollThumbBounds()
+        val grip = start.height * 0.5f
+        val touchX = collapsed.center.x - viewport.left
+        val targetThumbTop = expandedTop - thumbHeight * 0.25f
+
+        directory.performTouchInput {
+            down(Offset(touchX, start.top + grip - viewport.top))
+            moveTo(Offset(touchX, targetThumbTop + grip - viewport.top), delayMillis = 100L)
+        }
+        assertEquals(targetThumbTop, fastScrollThumbBounds().top, 2f)
+        compose.onNodeWithTag("library-inline-search-input").assertDoesNotExist()
+        directory.performTouchInput { up() }
+    }
+
+    @Test
+    fun fastScrollFromARestoredPositionKeepsItsGripUntilTheRailCanSettle() {
+        setLibraryContent(initialItemIndex = 203)
+        val directory = compose.onNodeWithTag("library-directory-entries")
+        val viewport = directory.fetchSemanticsNode().boundsInRoot
+        val collapsed = fastScrollTrackBounds()
+        val start = fastScrollThumbBounds()
+        val grip = start.height * 0.6f
+        val touchX = collapsed.center.x - viewport.left
+        val targetY = collapsed.top + grip
+
+        directory.performTouchInput {
+            down(Offset(touchX, start.top + grip - viewport.top))
+            moveTo(Offset(touchX, targetY - viewport.top), delayMillis = 100L)
+        }
+        compose.onNodeWithTag("library-inline-search-input").assertIsDisplayed()
+        assertEquals(targetY, fastScrollThumbBounds().top + grip, 2f)
+        assertEquals(collapsed.top, fastScrollTrackBounds().top, 1f)
+
+        compose.mainClock.autoAdvance = false
+        directory.performTouchInput { up() }
+        compose.mainClock.advanceTimeBy(96L)
+        val settlingTop = fastScrollTrackBounds().top
+        compose.mainClock.advanceTimeBy(250L)
+        val expanded = fastScrollTrackBounds()
+        compose.mainClock.autoAdvance = true
+
+        assertTrue("The rail should settle from the held position", settlingTop > collapsed.top && settlingTop < expanded.top)
+        val firstAlbum = compose.onNodeWithTag("library-card:album-0").fetchSemanticsNode().boundsInRoot
+        assertEquals(firstAlbum.top, expanded.top, 1f)
+        assertEquals(expanded.top, fastScrollThumbBounds().top, 1f)
+        assertEquals(collapsed.bottom, expanded.bottom, 1f)
+    }
+
+    @Test
+    fun fastScrollerAccessibilityReachesBothEndsOfAShortDirectory() {
+        setLibraryContent(albumCount = 8)
+        val scroller = compose.onNodeWithContentDescription(text(R.string.fast_scroll_library))
+        val track = scroller.fetchSemanticsNode().boundsInRoot
+
+        scroller.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(1f)) }
+        compose.onNodeWithTag("library-card:album-7").assertIsDisplayed()
+        assertEquals(track.bottom, fastScrollThumbBounds().bottom, 1f)
+
+        scroller.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(0.5f)) }
+        val middle = fastScrollThumbBounds()
+        assertTrue(middle.top > track.top && middle.bottom < track.bottom)
+
+        scroller.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(0f)) }
+        compose.onNodeWithTag("library-inline-search-input").assertIsDisplayed()
+        assertEquals(track.top, fastScrollThumbBounds().top, 1f)
+    }
+
+    @Test
+    fun fastScrollerIsHiddenWhenTheDirectoryFits() {
+        setLibraryContent(albumCount = 2)
+        compose.onNodeWithTag("library-card:album-1").assertIsDisplayed()
+        compose.onNodeWithContentDescription(text(R.string.fast_scroll_library)).assertDoesNotExist()
     }
 
     @Test
@@ -346,6 +447,66 @@ class LibraryLayoutUiTest {
         compose.onNodeWithTag("library-floating-search-input").assertIsDisplayed()
     }
 
+    private fun assertDynamicRailKeepsItsGripThroughBothEnds() {
+        val directory = compose.onNodeWithTag("library-directory-entries")
+        val viewport = directory.fetchSemanticsNode().boundsInRoot
+        val track = fastScrollTrackBounds()
+        val start = fastScrollThumbBounds()
+        val grabOffset = start.height * 0.3f
+        val touchX = track.center.x - viewport.left
+        fun touchAt(y: Float) = Offset(touchX, y - viewport.top)
+
+        val firstAlbum = compose.onNodeWithTag("library-card:album-0").fetchSemanticsNode().boundsInRoot
+        assertEquals(firstAlbum.top, track.top, 1f)
+        assertEquals(track.top, start.top, 1f)
+
+        val downY = track.top + track.height * 0.3f
+        directory.performTouchInput {
+            down(touchAt(track.top + grabOffset))
+            moveTo(touchAt(track.top + track.height * 0.12f), delayMillis = 48L)
+            moveTo(touchAt(downY), delayMillis = 48L)
+        }
+        val afterHeader = fastScrollThumbBounds()
+        val extendedTrack = fastScrollTrackBounds()
+        assertTrue("The rail should extend while the pointer is still down", extendedTrack.top < track.top)
+        assertEquals(track.bottom, extendedTrack.bottom, 1f)
+        assertEquals(start.height, afterHeader.height, 1f)
+        assertEquals(downY, afterHeader.top + grabOffset, 2f)
+        compose.onNodeWithTag("library-inline-search-input").assertDoesNotExist()
+
+        directory.performTouchInput {
+            moveTo(touchAt(track.bottom - 1f), delayMillis = 100L)
+            up()
+        }
+        val end = fastScrollThumbBounds()
+        assertEquals(track.bottom, end.bottom, 1f)
+        compose.onNodeWithTag("library-card:album-399").assertIsDisplayed()
+
+        val returnGrabOffset = end.height * 0.4f
+        val returnY = track.top + start.height * 0.65f
+        directory.performTouchInput {
+            down(touchAt(end.top + returnGrabOffset))
+            moveTo(touchAt(track.top + track.height * 0.7f), delayMillis = 64L)
+            moveTo(touchAt(returnY), delayMillis = 100L)
+        }
+        val nearingTop = fastScrollThumbBounds()
+        assertEquals(start.height, nearingTop.height, 1f)
+        assertEquals(returnY, nearingTop.top + returnGrabOffset, 2f)
+
+        directory.performTouchInput { moveTo(touchAt(track.top + returnGrabOffset)) }
+        assertEquals(track, fastScrollTrackBounds())
+        assertEquals(track.top, fastScrollThumbBounds().top, 1f)
+        compose.onNodeWithTag("library-inline-search-input").assertIsDisplayed()
+        directory.performTouchInput { up() }
+        assertEquals(track.top, fastScrollThumbBounds().top, 1f)
+    }
+
+    private fun fastScrollTrackBounds() = compose.onNodeWithContentDescription(text(R.string.fast_scroll_library))
+        .fetchSemanticsNode().boundsInRoot
+
+    private fun fastScrollThumbBounds() = compose.onNodeWithTag("library-fast-scroll-thumb", useUnmergedTree = true)
+        .fetchSemanticsNode().boundsInRoot
+
     private fun searchBounds() = compose.onNodeWithTag("library-floating-search").fetchSemanticsNode().boundsInRoot
 
     private fun inlineSearchBounds() = compose.onNodeWithTag("library-inline-search-slot").fetchSemanticsNode().boundsInRoot
@@ -360,9 +521,9 @@ class LibraryLayoutUiTest {
         }
     }
 
-    private fun setLibraryContent() {
+    private fun setLibraryContent(albumCount: Int = 400, initialItemIndex: Int = 0) {
         val pageKey = BrowsePageKey("server", "albums")
-        val viewState = BrowseViewState(useGrid = false)
+        val viewState = BrowseViewState(useGrid = false, fallbackItemIndex = initialItemIndex)
         savedViewState = viewState
         val server = DlnaDevice(
             id = "server",
@@ -372,7 +533,7 @@ class LibraryLayoutUiTest {
             kind = DlnaDeviceKind.MEDIA_SERVER,
         )
         val state = LibraryUiState(
-            entries = List(400) { index ->
+            entries = List(albumCount) { index ->
                 MediaEntry(
                     id = "album-$index",
                     parentId = "albums",
