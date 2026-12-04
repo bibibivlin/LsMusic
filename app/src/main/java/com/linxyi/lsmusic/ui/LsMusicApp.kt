@@ -41,7 +41,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -49,7 +48,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -218,14 +216,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -307,13 +302,9 @@ internal data class LibraryUiState(
         get() = browseLoadStatus == BrowseLoadStatus.LOADING
 }
 
-private const val LIBRARY_GRID_HEADER_COUNT = 3
 private const val LIBRARY_TOP_ITEM_INDEX = 0
 private const val LIBRARY_SEARCH_ITEM_INDEX = 1
 private data class LibrarySearchScrollRequest(val index: Int, val offset: Int)
-private val LibraryFastScrollerTopInset = LibrarySearchControlHeight + 32.dp
-private val LibraryFastScrollerTouchWidth = 48.dp
-private val LibraryFastScrollerMinimumThumbHeight = 48.dp
 private val ReorderEdgeScrollSize = 72.dp
 private val ReorderMaximumScrollPerFrame = 20.dp
 internal val ReorderVisualPadding = 8.dp
@@ -1315,7 +1306,14 @@ internal fun LibraryDirectoryScreen(
         }
     }
 
-    BoxWithConstraints(modifier) {
+    LibraryFastScrollLayout(
+        gridState = gridState,
+        enabled = contentStatus == LibraryContentStatus.CONTENT && isCurrentPage && isCurrentDestination,
+        topContentInset = topInset,
+        bottomContentPadding = bottomContentPadding,
+        onDragStateChanged = { isFastScrollerDragging = it },
+        modifier = modifier,
+    ) { fastScrollGestures ->
         val gridSpacing = 12.dp
         val pinnedSearchTopPx = with(density) { (topInset + LibraryFloatingSearchTop).roundToPx() }
         val floatingSearchTopPx = remember(gridState, pinnedSearchTopPx) {
@@ -1349,7 +1347,10 @@ internal fun LibraryDirectoryScreen(
         LazyVerticalGrid(
             columns = if (useGrid) GridCells.Adaptive(minimumCellWidth) else GridCells.Fixed(1),
             state = gridState,
-            modifier = Modifier.fillMaxSize().protectTopEdge(gridState).testTag("library-directory-entries"),
+            modifier = Modifier.fillMaxSize()
+                .then(fastScrollGestures)
+                .protectTopEdge(gridState)
+                .testTag("library-directory-entries"),
             contentPadding = PaddingValues(
                 start = 20.dp,
                 top = topInset + 24.dp,
@@ -1537,15 +1538,6 @@ internal fun LibraryDirectoryScreen(
             }
         }
 
-        LibraryFastScrollerOverlay(
-            gridState = gridState,
-            viewportHeight = maxHeight,
-            gridSpacing = gridSpacing,
-            bottomContentPadding = bottomContentPadding,
-            topContentInset = topInset,
-            onDragStateChanged = { isFastScrollerDragging = it },
-        )
-
         LibraryFloatingSearch(
             expanded = floatingSearchExpanded,
             showButton = showFloatingSearchButton,
@@ -1577,199 +1569,6 @@ internal fun LibraryDirectoryScreen(
                 }
                 .libraryFloatingSearchOverlay(),
         )
-    }
-}
-
-/** Header offsets change on every scroll pixel; observe them outside the directory's composition. */
-@Composable
-private fun BoxScope.LibraryFastScrollerOverlay(
-    gridState: LazyGridState,
-    viewportHeight: Dp,
-    gridSpacing: Dp,
-    bottomContentPadding: Dp,
-    topContentInset: Dp,
-    onDragStateChanged: (Boolean) -> Unit,
-) {
-    val density = LocalDensity.current
-    val minimumTopInsetPx = with(density) { (topContentInset + LibraryFastScrollerTopInset).roundToPx() }
-    val gridSpacingPx = with(density) { gridSpacing.roundToPx() }
-    val showFastScroller by remember(gridState) {
-        derivedStateOf {
-            val layoutInfo = gridState.layoutInfo
-            layoutInfo.totalItemsCount > layoutInfo.visibleItemsInfo.size &&
-                (gridState.canScrollBackward || gridState.canScrollForward)
-        }
-    }
-    val topInsetPx by remember(gridState, minimumTopInsetPx, gridSpacingPx) {
-        derivedStateOf {
-            val lastHeader = gridState.layoutInfo.visibleItemsInfo
-                .firstOrNull { it.index == LIBRARY_GRID_HEADER_COUNT - 1 }
-            when {
-                lastHeader != null -> maxOf(
-                    minimumTopInsetPx,
-                    lastHeader.offset.y + gridState.layoutInfo.beforeContentPadding + lastHeader.size.height + gridSpacingPx,
-                )
-                gridState.firstVisibleItemIndex >= LIBRARY_GRID_HEADER_COUNT -> minimumTopInsetPx
-                else -> null
-            }
-        }
-    }
-    val topInset = topInsetPx?.let { with(density) { it.toDp() } } ?: return
-    if (viewportHeight - topInset - bottomContentPadding < LibraryFastScrollerMinimumThumbHeight) return
-
-    AnimatedVisibility(
-        visible = showFastScroller,
-        modifier = Modifier
-            .align(Alignment.CenterEnd)
-            .fillMaxHeight()
-            .padding(top = topInset, bottom = bottomContentPadding)
-            .width(LibraryFastScrollerTouchWidth),
-        enter = fadeIn(),
-        exit = fadeOut(),
-    ) {
-        LibraryFastScroller(
-            gridState = gridState,
-            onDragStateChanged = onDragStateChanged,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-}
-
-@Composable
-private fun LibraryFastScroller(
-    gridState: LazyGridState,
-    onDragStateChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val layoutInfo = gridState.layoutInfo
-    val totalItemCount = layoutInfo.totalItemsCount
-    val visibleItemCount = layoutInfo.visibleItemsInfo.size.coerceAtMost(totalItemCount)
-    if (totalItemCount <= 0 || visibleItemCount <= 0) return
-
-    BoxWithConstraints(modifier) {
-        val density = LocalDensity.current
-        val trackHeightPx = with(density) { maxHeight.toPx() }
-        if (trackHeightPx <= 0f) return@BoxWithConstraints
-
-        val minimumThumbHeightPx = with(density) { LibraryFastScrollerMinimumThumbHeight.toPx() }
-        val thumbHeightPx = (trackHeightPx * visibleItemCount / totalItemCount)
-            .coerceAtLeast(minimumThumbHeightPx.coerceAtMost(trackHeightPx))
-            .coerceAtMost(trackHeightPx)
-        val maximumThumbOffsetPx = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)
-        val positionFraction = fastScrollPositionFraction(
-            firstVisibleItemIndex = gridState.firstVisibleItemIndex,
-            visibleItemCount = visibleItemCount,
-            totalItemCount = totalItemCount,
-        )
-        val settledThumbOffsetPx = positionFraction * maximumThumbOffsetPx
-        val thumbHeight = with(density) { thumbHeightPx.toDp() }
-        var draggedThumbOffsetPx by remember { mutableStateOf<Float?>(null) }
-        var requestedItemIndex by remember { mutableStateOf<Int?>(null) }
-        val displayedThumbOffsetPx = draggedThumbOffsetPx ?: settledThumbOffsetPx
-        val currentSettledThumbOffsetPx by rememberUpdatedState(settledThumbOffsetPx)
-        val currentThumbHeightPx by rememberUpdatedState(thumbHeightPx)
-        val currentMaximumThumbOffsetPx by rememberUpdatedState(maximumThumbOffsetPx)
-        val currentVisibleItemCount by rememberUpdatedState(visibleItemCount)
-        val currentTotalItemCount by rememberUpdatedState(totalItemCount)
-        val currentOnDragStateChanged by rememberUpdatedState(onDragStateChanged)
-        val fastScrollDescription = stringResource(R.string.fast_scroll_library)
-
-        DisposableEffect(Unit) {
-            onDispose { currentOnDragStateChanged(false) }
-        }
-
-        LaunchedEffect(requestedItemIndex) {
-            val targetItemIndex = requestedItemIndex ?: return@LaunchedEffect
-            gridState.scrollToItem(targetItemIndex)
-            if (requestedItemIndex == targetItemIndex) requestedItemIndex = null
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .semantics {
-                    contentDescription = fastScrollDescription
-                    progressBarRangeInfo = ProgressBarRangeInfo(positionFraction, 0f..1f)
-                    setProgress { requestedFraction ->
-                        requestedItemIndex = fastScrollTargetItemIndex(
-                            positionFraction = requestedFraction,
-                            visibleItemCount = visibleItemCount,
-                            totalItemCount = totalItemCount,
-                        )
-                        true
-                    }
-                }
-                .pointerInput(gridState) {
-                    detectVerticalDragGestures(
-                        onDragStart = { position ->
-                            currentOnDragStateChanged(true)
-                            val settledOffset = currentSettledThumbOffsetPx
-                            val thumbEnd = settledOffset + currentThumbHeightPx
-                            val startOffset = if (position.y in settledOffset..thumbEnd) {
-                                settledOffset
-                            } else {
-                                (position.y - currentThumbHeightPx / 2f)
-                                    .coerceIn(0f, currentMaximumThumbOffsetPx)
-                            }
-                            draggedThumbOffsetPx = startOffset
-                            val requestedFraction = if (currentMaximumThumbOffsetPx > 0f) {
-                                startOffset / currentMaximumThumbOffsetPx
-                            } else {
-                                0f
-                            }
-                            requestedItemIndex = fastScrollTargetItemIndex(
-                                positionFraction = requestedFraction,
-                                visibleItemCount = currentVisibleItemCount,
-                                totalItemCount = currentTotalItemCount,
-                            )
-                        },
-                        onVerticalDrag = { change, dragAmount ->
-                            change.consume()
-                            val newOffset = ((draggedThumbOffsetPx ?: currentSettledThumbOffsetPx) + dragAmount)
-                                .coerceIn(0f, currentMaximumThumbOffsetPx)
-                            draggedThumbOffsetPx = newOffset
-                            val requestedFraction = if (currentMaximumThumbOffsetPx > 0f) {
-                                newOffset / currentMaximumThumbOffsetPx
-                            } else {
-                                0f
-                            }
-                            requestedItemIndex = fastScrollTargetItemIndex(
-                                positionFraction = requestedFraction,
-                                visibleItemCount = currentVisibleItemCount,
-                                totalItemCount = currentTotalItemCount,
-                            )
-                        },
-                        onDragEnd = {
-                            draggedThumbOffsetPx = null
-                            currentOnDragStateChanged(false)
-                        },
-                        onDragCancel = {
-                            draggedThumbOffsetPx = null
-                            currentOnDragStateChanged(false)
-                        },
-                    )
-                },
-        ) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 6.dp)
-                    .fillMaxHeight()
-                    .width(4.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f)),
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = 4.dp)
-                    .offset { IntOffset(0, displayedThumbOffsetPx.roundToInt()) }
-                    .width(8.dp)
-                    .height(thumbHeight)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.82f)),
-            )
-        }
     }
 }
 

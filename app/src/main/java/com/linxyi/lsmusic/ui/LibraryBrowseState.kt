@@ -1,7 +1,6 @@
 package com.linxyi.lsmusic.ui
 
 import com.linxyi.lsmusic.dlna.MediaEntry
-import kotlin.math.roundToInt
 
 data class BrowsePageKey(
     val serverId: String,
@@ -78,6 +77,7 @@ data class BrowseScrollPosition(
 )
 
 internal const val MEDIA_ENTRY_KEY_PREFIX = "media:"
+internal const val LIBRARY_GRID_HEADER_COUNT = 3
 
 internal fun mediaEntryKey(entry: MediaEntry): String =
     "$MEDIA_ENTRY_KEY_PREFIX${entry.parentId}:${entry.id}"
@@ -160,25 +160,32 @@ internal fun albumArtworkRetryDelayMillis(failureCount: Int): Long? = when (fail
     else -> null
 }
 
-internal fun fastScrollPositionFraction(
-    firstVisibleItemIndex: Int,
-    visibleItemCount: Int,
-    totalItemCount: Int,
-): Float {
-    val maximumFirstVisibleIndex = (totalItemCount - visibleItemCount).coerceAtLeast(0)
-    if (maximumFirstVisibleIndex == 0) return 0f
-    return firstVisibleItemIndex
-        .coerceIn(0, maximumFirstVisibleIndex)
-        .toFloat() / maximumFirstVisibleIndex
-}
+internal class LibraryFastScrollRange(
+    val itemCount: Int,
+    val columns: Int,
+    scrolledRows: Float,
+    remainingRows: Float,
+) {
+    val lastRow = lastRow(itemCount, columns)
+    private val scrollableRows = scrolledRows + remainingRows
+    val positionFraction = if (scrollableRows > 0f) scrolledRows / scrollableRows else 0f
 
-internal fun fastScrollTargetItemIndex(
-    positionFraction: Float,
-    visibleItemCount: Int,
-    totalItemCount: Int,
-): Int {
-    val maximumFirstVisibleIndex = (totalItemCount - visibleItemCount).coerceAtLeast(0)
-    return (positionFraction.coerceIn(0f, 1f) * maximumFirstVisibleIndex).roundToInt()
+    fun targetRow(positionFraction: Float): Float =
+        (positionFraction.coerceIn(0f, 1f) * scrollableRows).coerceAtMost(lastRow + 1f)
+
+    fun firstItemInRow(row: Int): Int {
+        val clampedRow = row.coerceIn(0, lastRow)
+        if (clampedRow < LIBRARY_GRID_HEADER_COUNT) return clampedRow
+        return LIBRARY_GRID_HEADER_COUNT + (clampedRow - LIBRARY_GRID_HEADER_COUNT) * columns
+    }
+
+    companion object {
+        fun lastRow(itemCount: Int, columns: Int): Int {
+            val lastItem = (itemCount - 1).coerceAtLeast(0)
+            if (lastItem < LIBRARY_GRID_HEADER_COUNT) return lastItem
+            return LIBRARY_GRID_HEADER_COUNT + (lastItem - LIBRARY_GRID_HEADER_COUNT) / columns
+        }
+    }
 }
 
 internal data class CachedBrowsePage(

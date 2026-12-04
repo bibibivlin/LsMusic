@@ -7,13 +7,12 @@ import com.linxyi.lsmusic.ui.BrowseScrollPosition
 import com.linxyi.lsmusic.ui.BrowseViewState
 import com.linxyi.lsmusic.ui.LibraryBrowseStore
 import com.linxyi.lsmusic.ui.LibraryContentStatus
+import com.linxyi.lsmusic.ui.LibraryFastScrollRange
 import com.linxyi.lsmusic.ui.LibraryPageKind
 import com.linxyi.lsmusic.ui.albumArtworkRetryDelayMillis
 import com.linxyi.lsmusic.ui.browseItemIndex
 import com.linxyi.lsmusic.ui.directionalPrefetchRange
 import com.linxyi.lsmusic.ui.directionalPrefetchIndices
-import com.linxyi.lsmusic.ui.fastScrollPositionFraction
-import com.linxyi.lsmusic.ui.fastScrollTargetItemIndex
 import com.linxyi.lsmusic.ui.isLibrarySearchNearTop
 import com.linxyi.lsmusic.ui.librarySearchReturnDuration
 import com.linxyi.lsmusic.ui.matchesLibraryQuery
@@ -240,18 +239,27 @@ class LibraryBrowseStoreTest {
     }
 
     @Test
-    fun fastScrollPosition_tracksTheScrollableItemRange() {
-        assertEquals(0f, fastScrollPositionFraction(0, 20, 100), 0f)
-        assertEquals(0.5f, fastScrollPositionFraction(40, 20, 100), 0f)
-        assertEquals(1f, fastScrollPositionFraction(80, 20, 100), 0f)
+    fun fastScrollPosition_countsPartialRowsAndFullWidthHeaders() {
+        val range = LibraryFastScrollRange(itemCount = 14, columns = 2, scrolledRows = 1.25f, remainingRows = 3.75f)
+        assertEquals(0.25f, range.positionFraction, 0f)
+        assertEquals(1.25f, range.targetRow(range.positionFraction), 0f)
+        assertEquals(1, range.firstItemInRow(1))
+        assertEquals(3, range.firstItemInRow(3))
+        assertEquals(7, range.firstItemInRow(5))
+        assertEquals(13, range.firstItemInRow(range.lastRow))
     }
 
     @Test
-    fun fastScrollTarget_clampsToValidFirstVisibleItem() {
-        assertEquals(0, fastScrollTargetItemIndex(-1f, 20, 100))
-        assertEquals(40, fastScrollTargetItemIndex(0.5f, 20, 100))
-        assertEquals(80, fastScrollTargetItemIndex(2f, 20, 100))
-        assertEquals(0, fastScrollTargetItemIndex(1f, 20, 10))
+    fun fastScrollTarget_clampsFractionsAndRows() {
+        val range = LibraryFastScrollRange(itemCount = 100, columns = 1, scrolledRows = 40f, remainingRows = 40f)
+        assertEquals(0f, range.targetRow(-1f), 0f)
+        assertEquals(40f, range.targetRow(0.5f), 0f)
+        assertEquals(80f, range.targetRow(2f), 0f)
+        assertEquals(0, range.firstItemInRow(-10))
+        assertEquals(99, range.firstItemInRow(101))
+        val nonOverflowing = LibraryFastScrollRange(itemCount = 3, columns = 1, scrolledRows = 0f, remainingRows = 0f)
+        assertEquals(0f, nonOverflowing.positionFraction, 0f)
+        assertEquals(0f, nonOverflowing.targetRow(1f), 0f)
     }
 
     @Test
