@@ -286,13 +286,18 @@ class LyricsUiTest {
     }
 
     @Test
-    fun retryButtonDoesNotCloseErrorPanel() {
+    fun retryButtonDoesNotCloseErrorPanel() = assertRetryKeepsPanelOpen(LyricsLoadState.Error("offline"))
+
+    @Test
+    fun retryButtonDoesNotCloseNotFoundPanel() = assertRetryKeepsPanelOpen(LyricsLoadState.NotFound)
+
+    private fun assertRetryKeepsPanelOpen(state: LyricsLoadState) {
         var retried = false
         var closed = false
         compose.setContent {
             LsMusicTheme(dynamicColor = false) {
                 LyricsPanel(
-                    loadState = LyricsLoadState.Error("offline"),
+                    loadState = state,
                     positionMs = 0L,
                     durationMs = 0L,
                     isPlaying = false,
