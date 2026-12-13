@@ -39,6 +39,7 @@ jobs:
         run: >-
           ./gradlew --no-daemon --no-configuration-cache
           :app:testDebugUnitTest
+          :app:assembleDebugAndroidTest
           :app:lintDebug
           :app:assembleRelease
 
