@@ -45,6 +45,7 @@ import org.jupnp.registry.Registry
 import org.jupnp.support.contentdirectory.callback.Browse
 import org.jupnp.support.contentdirectory.DIDLParser
 import org.jupnp.support.model.BrowseFlag
+import org.jupnp.support.model.BrowseResult
 import org.jupnp.support.model.DIDLContent
 import org.jupnp.support.model.DIDLObject
 import org.jupnp.transport.RouterException
@@ -277,27 +278,36 @@ class DlnaController(context: Context) : AutoCloseable {
             )
         }
         val entries = try {
-            suspendCancellableCoroutine<List<MediaEntry>> { continuation ->
-                val request = upnp.controlPoint.execute(
-                    browseChildren(
-                        server, contentDirectory, objectId,
-                        requestedCount = if (artworkOnly) ALBUM_ARTWORK_BROWSE_LIMIT else null,
-                        onResult = continuation::resume,
-                        onError = { operation, detail ->
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(actionFailure("Browse", operation, detail))
-                            }
-                        },
-                    ),
-                )
-                continuation.invokeOnCancellation { request.cancel(true) }
+            withContext(Dispatchers.Default) {
+                browseDirectory(artworkOnly) { startingIndex, requestedCount ->
+                    if (devices[serverId] !== server || service !== upnp) {
+                        throw browseUnavailable(UiText.Resource(R.string.error_library_unavailable))
+                    }
+                    suspendCancellableCoroutine { continuation ->
+                        val request = upnp.controlPoint.execute(
+                            browseChildren(
+                                server, contentDirectory, objectId, startingIndex, requestedCount,
+                                onResult = continuation::resume,
+                                onError = { operation, detail ->
+                                    if (continuation.isActive) {
+                                        continuation.resumeWithException(actionFailure("Browse", operation, detail))
+                                    }
+                                },
+                            ),
+                        )
+                        continuation.invokeOnCancellation { request.cancel(true) }
+                    }
+                }
             }
         } catch (failure: DlnaRequestException) {
             if (failure.connectionLost && !artworkOnly) connectionFailed(serverId, server)
             throw failure
         }
-        if (devices[serverId] !== server) {
+        if (devices[serverId] !== server || service !== upnp) {
             throw browseUnavailable(UiText.Resource(R.string.error_library_unavailable))
+        }
+        if (entries == null) {
+            throw DlnaRequestException(UiText.Resource(R.string.error_library_incomplete), connectionLost = false)
         }
         if (!artworkOnly) deviceResponded(server)
         return entries
@@ -307,8 +317,9 @@ class DlnaController(context: Context) : AutoCloseable {
         server: RemoteDevice,
         contentDirectory: RemoteService,
         objectId: String,
-        requestedCount: Long?,
-        onResult: (List<MediaEntry>) -> Unit,
+        startingIndex: Long,
+        requestedCount: Long,
+        onResult: (BrowsePage) -> Unit,
         onError: (UpnpResponse?, String) -> Unit,
     ): Browse {
         fun resolveServerUri(value: Any?): String? {
@@ -330,9 +341,16 @@ class DlnaController(context: Context) : AutoCloseable {
             objectId,
             BrowseFlag.DIRECT_CHILDREN,
             "*",
-            0,
+            startingIndex,
             requestedCount,
         ) {
+            private lateinit var page: BrowseResult
+
+            override fun receivedRaw(actionInvocation: ActionInvocation<*>, browseResult: BrowseResult): Boolean {
+                page = browseResult
+                return true
+            }
+
             override fun run() {
                 try {
                     super.run()
@@ -423,7 +441,15 @@ class DlnaController(context: Context) : AutoCloseable {
                 }
                 // A null SortCriteria asks the ContentDirectory to use its own default order.
                 // Preserve that order so the UI can offer it alongside client-side album sorting.
-                onResult(folders + tracks)
+                onResult(
+                    BrowsePage(
+                        entries = folders + tracks,
+                        objectIds = folders.map { it.id } + didl.items.map { it.id },
+                        numberReturned = page.countLong,
+                        totalMatches = page.totalMatchesLong,
+                        updateId = page.containerUpdateIDLong,
+                    ),
+                )
             }
 
             override fun updateStatus(status: Status) = Unit
@@ -1235,7 +1261,6 @@ class DlnaController(context: Context) : AutoCloseable {
     }
 
     companion object {
-        private const val ALBUM_ARTWORK_BROWSE_LIMIT = 8L
         private val CONTENT_DIRECTORY = UDAServiceType("ContentDirectory")
         private val AV_TRANSPORT = UDAServiceType("AVTransport")
         private val CONNECTION_MANAGER = UDAServiceType("ConnectionManager")
