@@ -291,6 +291,7 @@
     <string name="error_dlna_control_start">Unable to start the DLNA control service.</string>
     <string name="error_dlna_not_ready">The DLNA service is not ready.</string>
     <string name="error_library_unavailable">The selected music library is no longer available.</string>
+    <string name="error_library_incomplete">The server returned an incomplete directory. Try again.</string>
     <string name="error_track_resource_missing">This track has no playable resource URL.</string>
     <string name="error_set_transport_uri">SetAVTransportURI failed: %1$s</string>
     <string name="error_connection_player">Unable to connect to the player.</string>
