@@ -50,6 +50,26 @@ class PlaybackOrderTest {
     }
 
     @Test
+    fun localSkipAvailabilityTracksBothEdgesAndSingleItemRepeatModes() {
+        val last = LsMusicUiState(
+            selectedRendererId = LsMusicViewModel.LOCAL_RENDERER_ID,
+            queue = queue,
+            currentQueueIndex = queue.lastIndex,
+        )
+        val id = queue.last().queueId
+        assertTrue(last.canSkipLocally(id, forward = false))
+        assertFalse(last.canSkipLocally(id, forward = true))
+        for (repeat in RepeatMode.entries) {
+            val single = last.copy(
+                queue = listOf(queue.last()), currentQueueIndex = 0,
+                playbackOrder = PlaybackOrder(repeatMode = repeat),
+            )
+            assertFalse(single.canSkipLocally(id, forward = false))
+            assertEquals(repeat == RepeatMode.ALL, single.canSkipLocally(id, forward = true))
+        }
+    }
+
+    @Test
     fun shuffle_doesNotRepeatUntilEveryTrackHasPlayed() {
         var index = 0
         var order = PlaybackOrder().toggleShuffle(queue[index].queueId)

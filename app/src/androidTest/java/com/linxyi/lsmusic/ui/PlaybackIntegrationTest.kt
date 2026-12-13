@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
@@ -169,6 +170,8 @@ class PlaybackIntegrationTest {
             vm.setClearQueueOnPlay(true)
             vm.setEnqueueWhilePlaying(false)
             if (vm.uiState.value.playbackOrder.shuffleEnabled) vm.toggleShuffle()
+            if (vm.uiState.value.playbackOrder.repeatMode == RepeatMode.ONE) vm.cycleRepeatMode()
+            if (vm.uiState.value.playbackOrder.repeatMode == RepeatMode.ALL) vm.cycleRepeatMode()
             vm.playAll(listOf(track, track.copy(id = "second"), track.copy(id = "third")))
             controls = MediaController.Builder(context, SessionToken(
                 context, ComponentName(context, LocalPlaybackService::class.java),
@@ -176,15 +179,43 @@ class PlaybackIntegrationTest {
         }
         try {
             val controller = controls.get(10, TimeUnit.SECONDS)
+            fun expectSkips(previous: Boolean, next: Boolean) = waitFor {
+                var matches = false
+                scenario.onActivity {
+                    matches = controller.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS) == previous &&
+                        controller.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM) == previous &&
+                        controller.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT) == next &&
+                        controller.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM) == next
+                }
+                matches
+            }
             waitFor { vm.uiState.value.positionMs > 150L }
+            expectSkips(previous = false, next = true)
+            scenario.onActivity { vm.moveQueueItem(0, 2) }
+            expectSkips(previous = true, next = false)
+            scenario.onActivity { vm.moveQueueItem(2, 0) }
+            expectSkips(previous = false, next = true)
             scenario.onActivity {
                 vm.moveQueueItem(2, 1)
                 assertEquals(track.id, vm.uiState.value.currentTrack?.id)
                 controller.seekToNext()
             }
             waitFor { vm.uiState.value.currentTrack?.id == "third" && vm.uiState.value.positionMs > 150L }
+            expectSkips(previous = true, next = true)
             scenario.onActivity { controller.seekToPreviousMediaItem() }
             waitFor { vm.uiState.value.currentTrack?.id == track.id && vm.uiState.value.positionMs > 150L }
+            scenario.onActivity {
+                vm.removeFromQueue(2)
+                vm.removeFromQueue(1)
+            }
+            expectSkips(previous = false, next = false)
+            scenario.onActivity {
+                vm.cycleRepeatMode()
+                vm.cycleRepeatMode()
+            }
+            expectSkips(previous = false, next = true)
+            scenario.onActivity { vm.cycleRepeatMode() }
+            expectSkips(previous = false, next = false)
         } finally {
             scenario.onActivity { MediaController.releaseFuture(controls) }
         }
