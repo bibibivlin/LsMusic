@@ -251,26 +251,6 @@ private val Configuration.usesDarkTheme: Boolean
     get() = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
 @Composable
-private fun StartupScreen(startup: StorageStartup) {
-    val state by startup.state.collectAsState()
-    LsMusicTheme {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            if (state == StorageStartup.Phase.FAILED) {
-                Text(stringResource(R.string.storage_startup_failed), textAlign = TextAlign.Center)
-                Spacer(Modifier.height(16.dp))
-                Button(onClick = startup::retry) { Text(stringResource(R.string.retry)) }
-            } else {
-                CircularProgressIndicator()
-            }
-        }
-    }
-}
-
-@Composable
 private fun LocalNetworkPermissionScreen(onRequestPermission: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(32.dp),
@@ -295,5 +275,25 @@ private fun LocalNetworkPermissionScreen(onRequestPermission: () -> Unit) {
         )
         Spacer(Modifier.height(28.dp))
         Button(onClick = onRequestPermission) { Text(stringResource(R.string.permission_allow_local_network)) }
+    }
+}
+
+@Composable
+private fun StartupScreen(startup: StorageStartup) {
+    val state by startup.state.collectAsState()
+    LsMusicTheme {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (state == StorageStartup.Phase.FAILED) {
+                Text(stringResource(R.string.storage_startup_failed), textAlign = TextAlign.Center)
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = startup::retry) { Text(stringResource(R.string.retry)) }
+            } else {
+                CircularProgressIndicator()
+            }
+        }
     }
 }
