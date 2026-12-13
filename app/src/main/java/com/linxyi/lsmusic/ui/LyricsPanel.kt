@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -104,24 +106,20 @@ internal fun LyricsPanel(
                     showLabel = false,
                 )
             }
-            LyricsLoadState.NotFound -> LyricsMessage {
+            LyricsLoadState.NotFound -> LyricsMessage(onRetry) {
                 Text(
                     stringResource(R.string.lyrics_not_found),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-            is LyricsLoadState.Error -> LyricsMessage {
+            is LyricsLoadState.Error -> LyricsMessage(onRetry) {
                 Text(stringResource(R.string.lyrics_load_failed), style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     stringResource(R.string.lyrics_check_network),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(Modifier.height(14.dp))
-                Button(
-                    onClick = onRetry,
-                ) { Text(stringResource(R.string.retry)) }
             }
             is LyricsLoadState.Loaded -> LoadedLyrics(
                 document = loadState.document,
@@ -138,13 +136,16 @@ internal fun LyricsPanel(
 }
 
 @Composable
-private fun LyricsMessage(content: @Composable ColumnScope.() -> Unit) {
+private fun LyricsMessage(onRetry: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
-        content = content,
-    )
+    ) {
+        content()
+        Spacer(Modifier.height(14.dp))
+        Button(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+    }
 }
 
 @Composable

@@ -474,13 +474,16 @@ private suspend fun <T> requestWithFallback(
         if (error is CancellationException) throw error
         primaryFailure = error
     }
-    return try {
+    val result = try {
         fallback()
     } catch (fallbackError: Exception) {
         if (fallbackError is CancellationException) throw fallbackError
         primaryFailure?.let(fallbackError::addSuppressed)
         throw fallbackError
     }
+    // An empty compatibility response cannot confirm a miss if the primary request failed.
+    if (primaryFailure != null && !isUsable(result)) throw primaryFailure
+    return result
 }
 
 private fun JSONArray.objects(): Sequence<JSONObject> = sequence {
