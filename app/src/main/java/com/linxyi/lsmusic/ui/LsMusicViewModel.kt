@@ -213,7 +213,9 @@ data class LsMusicUiState(
     val currentQueueIndex: Int = -1,
     val playbackOrder: PlaybackOrder = PlaybackOrder(),
     val playbackGeneration: Long = 0L,
+    // Controls reflect the requested state even while waiting for the renderer or buffering.
     val playbackState: RemotePlaybackState = RemotePlaybackState.STOPPED,
+    val awaitingPlayback: Boolean = false,
     val positionMs: Long = 0L,
     val seekGeneration: Long = 0L,
     val durationMs: Long = 0L,
@@ -245,6 +247,14 @@ data class LsMusicUiState(
     val dataBackup: DataBackupUiState = DataBackupUiState(),
     val dataImportGeneration: Long = 0L,
 ) {
+    internal val observedPlaybackState: RemotePlaybackState
+        get() = if (playbackState == RemotePlaybackState.PLAYING && awaitingPlayback) {
+            RemotePlaybackState.PAUSED
+        } else playbackState
+
+    internal val isOutputPlaying: Boolean
+        get() = observedPlaybackState == RemotePlaybackState.PLAYING
+
     val gallerySize: GallerySize
         get() = preferences.gallerySizeForScreen(galleryScreenKey)
 
@@ -420,6 +430,9 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         override fun onIsPlayingChanged(isPlaying: Boolean) = updateLocalPlaybackState()
 
         override fun onPlaybackStateChanged(playbackState: Int) = updateLocalPlaybackState()
+
+        // Pausing during buffering changes neither isPlaying nor playbackState.
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = updateLocalPlaybackState()
 
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
@@ -724,7 +737,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 ListenBrainzStateSnapshot(
                     track = state.currentTrack,
                     playbackGeneration = state.playbackGeneration,
-                    playbackState = state.playbackState,
+                    playbackState = state.observedPlaybackState,
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
                     preferences = state.preferences,
@@ -1387,6 +1400,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     playbackOrder = selection.order,
                     playbackGeneration = it.playbackGeneration + 1L,
                     playbackState = RemotePlaybackState.PLAYING,
+                    awaitingPlayback = state.selectedRendererId != LOCAL_RENDERER_ID || localController?.isPlaying != true,
                     positionMs = 0L,
                     bufferedPositionMs = 0L,
                 )
@@ -1447,6 +1461,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 playbackOrder = (playbackOrder ?: it.playbackOrder).markPlayed(item.queueId),
                 playbackGeneration = it.playbackGeneration + 1L,
                 playbackState = RemotePlaybackState.PLAYING,
+                awaitingPlayback = true,
                 positionMs = 0L,
                 durationMs = parseTimeMs(track.duration),
                 bufferedPositionMs = 0L,
@@ -2438,7 +2453,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val isCurrent = beginPlaybackCommand()
         pendingRemoteCommand = isCurrent
         _uiState.update {
-            it.copy(playbackState = if (play) RemotePlaybackState.PLAYING else RemotePlaybackState.PAUSED)
+            it.copy(
+                playbackState = if (play) RemotePlaybackState.PLAYING else RemotePlaybackState.PAUSED,
+                awaitingPlayback = play,
+            )
         }
         val complete: () -> Unit = {
             viewModelScope.launch { if (isCurrent()) pendingRemoteCommand = null }
@@ -2563,13 +2581,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             localPlaybackReadyQueueId = controller.currentMediaItem?.mediaId
         }
         _uiState.update {
-            it.copy(
-                playbackState = when {
-                    controller.isPlaying -> RemotePlaybackState.PLAYING
-                    controller.playbackState == Player.STATE_IDLE ||
-                        controller.playbackState == Player.STATE_ENDED -> RemotePlaybackState.STOPPED
-                    else -> RemotePlaybackState.PAUSED
-                },
+            it.withLocalPlayback(
+                stopped = controller.playbackState == Player.STATE_IDLE || controller.playbackState == Player.STATE_ENDED,
+                playWhenReady = controller.playWhenReady,
+                isPlaying = controller.isPlaying,
             )
         }
         refreshLocalProgress(controller)
@@ -2593,6 +2608,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             if (exiting || restoringData || playbackCommandIdentity() != requestedIdentity) return@launch
             if (sample == null) {
                 remotePlaybackMonitor.connectionInterrupted()
+                _uiState.update { it.withoutPlaybackConfirmation() }
                 return@launch
             }
             val current = _uiState.value
@@ -2623,12 +2639,17 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                         } else {
                             RemotePlaybackState.PAUSED
                         },
+                        awaitingPlayback = false,
                         positionMs = positionMs ?: it.positionMs,
                         durationMs = readingDurationMs.takeIf { value -> value > 0L } ?: it.durationMs,
                     )
                 }
-                RemotePlaybackObservation.NONE -> if (sample.transportState.isBlank() && positionMs != null) {
-                    _uiState.update { it.copy(positionMs = positionMs, durationMs = durationMs) }
+                RemotePlaybackObservation.NONE -> _uiState.update {
+                    // Some renderers implement GetPositionInfo but not GetTransportInfo.
+                    it.withoutPlaybackConfirmation(
+                        positionOnly = positionMs.takeIf { sample.transportState.isBlank() },
+                        duration = durationMs,
+                    )
                 }
             }
         }
@@ -2784,7 +2805,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             current.preferences.listenBrainzToken == submission.token &&
             current.playbackGeneration == submission.playbackGeneration &&
             current.currentTrack?.id == submission.track.id &&
-            current.playbackState == RemotePlaybackState.PLAYING
+            current.isOutputPlaying
     }
 
     private fun cancelNowPlayingRequest() {
