@@ -364,8 +364,14 @@ class NavigationInsetsUiTest {
 
     private fun shadowDarkening(background: Bitmap, image: Bitmap, bounds: Rect, above: Boolean): Int {
         val offset = with(compose.density) { (if (above) (-2).dp else 2.dp).toPx() }
-        return android.graphics.Color.red(playerSample(background, bounds, offset)) -
-            android.graphics.Color.red(playerSample(image, bounds, offset))
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val y = (bounds.top + offset - root.top).roundToInt()
+        // A single pixel can coincide with text behind the overlay on a short screen.
+        val samples = (65..75).map { percent ->
+            val x = (bounds.left + bounds.width * percent / 100f - root.left).roundToInt()
+            android.graphics.Color.red(background.getPixel(x, y)) - android.graphics.Color.red(image.getPixel(x, y))
+        }
+        return samples.sorted()[samples.size / 2]
     }
 
     private fun colorDifference(first: Int, second: Int): Int = maxOf(
