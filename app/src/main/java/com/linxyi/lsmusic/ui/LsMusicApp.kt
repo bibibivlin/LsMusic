@@ -311,7 +311,10 @@ internal data class LibraryUiState(
 
 private const val LIBRARY_TOP_ITEM_INDEX = 0
 private const val LIBRARY_SEARCH_ITEM_INDEX = 1
-private data class LibrarySearchScrollRequest(val index: Int, val offset: Int)
+private sealed interface LibrarySearchScrollRequest {
+    data object FirstMatch : LibrarySearchScrollRequest
+    data class Restore(val position: BrowseScrollPosition) : LibrarySearchScrollRequest
+}
 private val ReorderEdgeScrollSize = 72.dp
 private val ReorderMaximumScrollPerFrame = 20.dp
 internal val ReorderVisualPadding = 8.dp
@@ -1269,11 +1272,10 @@ internal fun LibraryDirectoryScreen(
         if (query.isBlank()) orderedEntries else orderedEntries.filter { it.matchesLibraryQuery(query) }
     }
     val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = initialBrowseItemIndex(
-            entries = visibleEntries,
-            viewState = initialViewState,
-            headerCount = LIBRARY_GRID_HEADER_COUNT,
-        ),
+        // The lazy state only consumes its initial position once per page.
+        initialFirstVisibleItemIndex = remember(pageKey) {
+            initialBrowseItemIndex(visibleEntries, initialViewState, LIBRARY_GRID_HEADER_COUNT)
+        },
         initialFirstVisibleItemScrollOffset = initialViewState.scrollOffset.coerceAtLeast(0),
     )
     val searchFocusRequester = remember { FocusRequester() }
@@ -1324,19 +1326,10 @@ internal fun LibraryDirectoryScreen(
             unfilteredPosition = currentBrowsePosition()
         }
         if (query.isNotBlank() && nextQuery.isBlank()) {
-            pendingSearchScroll = unfilteredPosition?.let { position ->
-                LibrarySearchScrollRequest(
-                    index = browseItemIndex(orderedEntries, position, LIBRARY_GRID_HEADER_COUNT),
-                    offset = position.scrollOffset,
-                )
-            }
+            pendingSearchScroll = unfilteredPosition?.let { LibrarySearchScrollRequest.Restore(it) }
             unfilteredPosition = null
         } else if (nextQuery.isNotBlank() && floatingSearchExpanded) {
-            val hasMatches = orderedEntries.any { it.matchesLibraryQuery(nextQuery) }
-            pendingSearchScroll = LibrarySearchScrollRequest(
-                index = if (hasMatches) LIBRARY_GRID_HEADER_COUNT else LIBRARY_TOP_ITEM_INDEX,
-                offset = if (hasMatches) -floatingResultInsetPx else 0,
-            )
+            pendingSearchScroll = LibrarySearchScrollRequest.FirstMatch
         }
         query = nextQuery
     }
@@ -1578,7 +1571,16 @@ internal fun LibraryDirectoryScreen(
             // Apply the request after the filtered item provider has been updated, but before
             // its next layout. Otherwise the old, shorter result set can clamp the restore index.
             pendingSearchScroll?.let { request ->
-                gridState.requestScrollToItem(request.index, request.offset)
+                when (request) {
+                    LibrarySearchScrollRequest.FirstMatch -> {
+                        if (visibleEntries.isEmpty()) gridState.requestScrollToItem(LIBRARY_TOP_ITEM_INDEX)
+                        else gridState.requestScrollToItem(LIBRARY_GRID_HEADER_COUNT, -floatingResultInsetPx)
+                    }
+                    is LibrarySearchScrollRequest.Restore -> gridState.requestScrollToItem(
+                        browseItemIndex(orderedEntries, request.position, LIBRARY_GRID_HEADER_COUNT),
+                        request.position.scrollOffset,
+                    )
+                }
                 pendingSearchScroll = null
             }
         }
@@ -1813,11 +1815,10 @@ internal fun AlbumDetailScreen(
     }
     val trackCount = tracks.size
     val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialBrowseItemIndex(
-            entries = tracks,
-            viewState = initialViewState,
-            headerCount = ALBUM_DETAIL_HEADER_COUNT,
-        ),
+        // The lazy state only consumes its initial position once per page.
+        initialFirstVisibleItemIndex = remember(pageKey) {
+            initialBrowseItemIndex(tracks, initialViewState, ALBUM_DETAIL_HEADER_COUNT)
+        },
         initialFirstVisibleItemScrollOffset = initialViewState.scrollOffset.coerceAtLeast(0),
     )
     val summaryScrollState = rememberScrollState()

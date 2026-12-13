@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
@@ -275,6 +276,22 @@ class LibraryLayoutUiTest {
         assertEquals(before.top, compose.onNodeWithText("Album 200").fetchSemanticsNode().boundsInRoot.top, 1f)
         compose.onNodeWithTag("library-floating-search-input").performTextInput("Album 39")
         compose.onNodeWithTag("library-card:album-39").assertIsDisplayed()
+    }
+
+    @Test
+    fun replacingAnEmptyResultUsesTheNewMatchesAndRestoresTheAnchorOnClear() {
+        setLibraryContent(initialItemIndex = 203)
+        val anchor = compose.onNodeWithText("Album 200")
+        val start = anchor.fetchSemanticsNode().boundsInRoot.top
+        compose.onNodeWithTag("library-floating-search-button").performClick()
+        val search = compose.onNodeWithTag("library-floating-search-input")
+        search.performTextReplacement("missing")
+        compose.onNodeWithText(text(R.string.no_matching_music_title)).assertIsDisplayed()
+        search.performTextReplacement("Album 39")
+        val first = compose.onNodeWithTag("library-card:album-39").fetchSemanticsNode().boundsInRoot
+        assertTrue(first.top >= searchBounds().bottom)
+        compose.onNodeWithContentDescription(text(R.string.clear_search)).performClick()
+        assertEquals(start, anchor.fetchSemanticsNode().boundsInRoot.top, 1f)
     }
 
     @Test
