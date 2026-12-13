@@ -82,6 +82,26 @@ class LocalPlaybackService : MediaSessionService() {
 
             override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
 
+            // ForwardingPlayer normally delivers ExoPlayer's raw command set to
+            // listeners. After a removal that can hide skips even when our queue
+            // allows them. Keep change notifications consistent with the getter.
+            private val listeners = mutableMapOf<Player.Listener, Player.Listener>()
+
+            override fun addListener(listener: Player.Listener) {
+                val wrapper = listeners.getOrPut(listener) {
+                    object : Player.Listener by listener {
+                        override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                            listener.onAvailableCommandsChanged(getAvailableCommands())
+                        }
+                    }
+                }
+                super.addListener(wrapper)
+            }
+
+            override fun removeListener(listener: Player.Listener) {
+                listeners.remove(listener)?.let { super.removeListener(it) }
+            }
+
             private fun skip(next: Boolean) {
                 val item = currentMediaItem ?: return
                 val owner = item.mediaMetadata.extras?.getString(EXTRA_OWNER) ?: return
