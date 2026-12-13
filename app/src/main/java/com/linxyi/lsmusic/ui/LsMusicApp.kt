@@ -2918,7 +2918,7 @@ private suspend fun PointerInputScope.detectQueueReorderGestures(
 }
 
 @Composable
-private fun QueueScreen(
+internal fun QueueScreen(
     state: LsMusicUiState,
     onPlay: (String) -> Unit,
     onRemove: (Int) -> Unit,
@@ -3086,7 +3086,14 @@ private fun QueueScreen(
                         Icons.Rounded.DragHandle,
                         stringResource(R.string.reorder_queue, item.title),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
+                            .reorderActions(
+                                enabled = reorderState.draggedItemKey == null &&
+                                    state.queue.getOrNull(index)?.queueId == queueItem.key,
+                                index = index,
+                                count = state.queue.size,
+                                onMove = onMove,
+                            )
                             .onGloballyPositioned { coordinates ->
                                 dragHandles[queueItem.key] = QueueDragHandleInfo(
                                     itemKey = queueItem.key,

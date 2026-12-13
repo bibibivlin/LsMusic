@@ -1,0 +1,4 @@
+<resources>
+    <string name="reorder_move_up">上移（Alt + ↑）</string>
+    <string name="reorder_move_down">下移（Alt + ↓）</string>
+</resources>
