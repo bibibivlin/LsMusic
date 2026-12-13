@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -18,6 +19,11 @@ import com.google.common.util.concurrent.ListenableFuture
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class LocalPlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+        .add(SessionCommand(COMMAND_SLEEP_BOUNDARY, Bundle.EMPTY))
+        .add(SessionCommand(COMMAND_QUEUE_CONTROLS, Bundle.EMPTY))
+        .build()
+    private var playerCommands = queueCommands(previous = false, next = false)
     private var sleepBoundaryToken: String? = null
     private var sleepBoundaryQueueId: String? = null
 
@@ -55,15 +61,45 @@ class LocalPlaybackService : MediaSessionService() {
                 }
             }
         })
-        mediaSession = MediaSession.Builder(this, player)
+        // A drag updates the app queue without moving a live ExoPlayer item. Route
+        // system skip commands through that same queue, including shuffle/repeat.
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun seekToNext() = skip(next = true)
+            override fun seekToNextMediaItem() = skip(next = true)
+            override fun seekToPrevious() = skip(next = false)
+            override fun seekToPreviousMediaItem() = skip(next = false)
+
+            // Expose both capabilities to MediaSession. Its per-controller command
+            // mask below decides which skips the application queue actually allows.
+            override fun getAvailableCommands(): Player.Commands {
+                val commands = super.getAvailableCommands()
+                if (currentMediaItem == null) return commands
+                return commands.buildUpon().addAll(
+                    Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                ).build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+
+            private fun skip(next: Boolean) {
+                val item = currentMediaItem ?: return
+                val owner = item.mediaMetadata.extras?.getString(EXTRA_OWNER) ?: return
+                sendBroadcast(Intent(ACTION_QUEUE_SKIP).setPackage(packageName).apply {
+                    putExtra(EXTRA_OWNER, owner)
+                    putExtra(EXTRA_QUEUE_ID, item.mediaId)
+                    putExtra(EXTRA_NEXT, next)
+                })
+            }
+        }
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(PlaybackNotificationIntent.create(this))
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
                     MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                        .setAvailableSessionCommands(
-                            MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                                .add(SessionCommand(COMMAND_SLEEP_BOUNDARY, Bundle.EMPTY)).build(),
-                        ).build()
+                        .setAvailableSessionCommands(sessionCommands)
+                        .setAvailablePlayerCommands(playerCommands)
+                        .build()
 
                 // The queue and alarm live in the owner's ViewModel. When it is finally
                 // cleared, don't leave ExoPlayer repeating its last item indefinitely.
@@ -80,10 +116,26 @@ class LocalPlaybackService : MediaSessionService() {
                     customCommand: SessionCommand,
                     args: Bundle,
                 ): ListenableFuture<SessionResult> {
-                    if (customCommand.customAction != COMMAND_SLEEP_BOUNDARY || !ownsCurrentItem(controller, player)) {
+                    if (!ownsCurrentItem(controller, player)) {
                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
                     }
                     val queueId = args.getString(EXTRA_QUEUE_ID)
+                    if (customCommand.customAction == COMMAND_QUEUE_CONTROLS) {
+                        if (queueId == null || player.currentMediaItem?.mediaId != queueId) {
+                            return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+                        }
+                        val commands = queueCommands(args.getBoolean(EXTRA_PREVIOUS), args.getBoolean(EXTRA_NEXT))
+                        if (commands != playerCommands) {
+                            playerCommands = commands
+                            session.connectedControllers.forEach {
+                                session.setAvailableCommands(it, sessionCommands, commands)
+                            }
+                        }
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    if (customCommand.customAction != COMMAND_SLEEP_BOUNDARY) {
+                        return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
+                    }
                     val token = args.getString(EXTRA_TIMER_TOKEN)
                     if (token != null && player.currentMediaItem?.mediaId != queueId) {
                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
@@ -107,6 +159,14 @@ class LocalPlaybackService : MediaSessionService() {
         }
         return super.onStartCommand(intent, flags, startId)
     }
+
+    private fun queueCommands(previous: Boolean, next: Boolean): Player.Commands =
+        MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
+            .removeIf(Player.COMMAND_SEEK_TO_PREVIOUS, !previous)
+            .removeIf(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM, !previous)
+            .removeIf(Player.COMMAND_SEEK_TO_NEXT, !next)
+            .removeIf(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, !next)
+            .build()
 
     private fun ownsCurrentItem(controller: MediaSession.ControllerInfo, player: Player): Boolean {
         if (controller.uid != applicationInfo.uid) return false
@@ -149,6 +209,10 @@ class LocalPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val ACTION_QUEUE_SKIP = "com.linxyi.lsmusic.action.LOCAL_QUEUE_SKIP"
+        const val COMMAND_QUEUE_CONTROLS = "com.linxyi.lsmusic.command.QUEUE_CONTROLS"
+        const val EXTRA_PREVIOUS = "local_queue_previous"
+        const val EXTRA_NEXT = "local_queue_next"
         const val EXTRA_OWNER = "local_playback_owner"
         const val COMMAND_SLEEP_BOUNDARY = "com.linxyi.lsmusic.command.SLEEP_BOUNDARY"
         const val ACTION_SLEEP_BOUNDARY = "com.linxyi.lsmusic.action.SLEEP_BOUNDARY"

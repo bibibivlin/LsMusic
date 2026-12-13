@@ -94,3 +94,10 @@ internal fun isConfirmedLocalRepeatTransition(
 ): Boolean = currentTrackId != null &&
     playbackReadyTrackId == currentTrackId &&
     transitionedTrackId == currentTrackId
+
+internal fun LsMusicUiState.canSkipLocally(queueId: String?, forward: Boolean): Boolean {
+    if (selectedRendererId != LsMusicViewModel.LOCAL_RENDERER_ID ||
+        queueId == null || queueId != currentQueueItem?.queueId
+    ) return false
+    return if (forward) canSelectNextTrack(queue, currentQueueIndex, playbackOrder) else currentQueueIndex > 0
+}

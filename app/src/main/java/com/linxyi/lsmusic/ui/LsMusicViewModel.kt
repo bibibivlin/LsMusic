@@ -412,6 +412,14 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     private val remoteMediaCommandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == LocalPlaybackService.ACTION_QUEUE_SKIP) {
+                if (exiting || restoringData || intent.getStringExtra(LocalPlaybackService.EXTRA_OWNER) != localOwnerId) return
+                val forward = intent.getBooleanExtra(LocalPlaybackService.EXTRA_NEXT, false)
+                if (_uiState.value.canSkipLocally(intent.getStringExtra(LocalPlaybackService.EXTRA_QUEUE_ID), forward)) {
+                    if (forward) next() else previous()
+                }
+                return
+            }
             if (intent.action == LocalPlaybackService.ACTION_SLEEP_BOUNDARY) {
                 val timer = _uiState.value.sleepTimer
                 if (timer.token != intent.getStringExtra(LocalPlaybackService.EXTRA_TIMER_TOKEN)) return
@@ -506,6 +514,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             remoteMediaCommandReceiver,
             IntentFilter(RemotePlaybackService.ACTION_REMOTE_CONTROL).apply {
                 addAction(LocalPlaybackService.ACTION_SLEEP_BOUNDARY)
+                addAction(LocalPlaybackService.ACTION_QUEUE_SKIP)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -685,6 +694,15 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                         cancelLyricsLoadAndReset()
                     }
                 }
+        }
+
+        // Drag, shuffle and repeat changes need not change Media3's timeline.
+        viewModelScope.launch {
+            uiState.map { state ->
+                state.backupSession().takeIf { state.selectedRendererId == LOCAL_RENDERER_ID && state.currentQueueItem != null }
+            }.distinctUntilChanged().collect { queue ->
+                if (queue != null) localController?.let(::publishLocalQueueControls)
+            }
         }
 
         remoteSessionJob = viewModelScope.launch {
@@ -2590,6 +2608,20 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun publishLocalQueueControls(controller: MediaController) {
+        val state = _uiState.value
+        val queueId = state.currentQueueItem?.queueId ?: return
+        if (exiting || restoringData || state.selectedRendererId != LOCAL_RENDERER_ID ||
+            controller.currentMediaItem?.mediaId != queueId
+        ) return
+        val args = Bundle().apply {
+            putString(LocalPlaybackService.EXTRA_QUEUE_ID, queueId)
+            putBoolean(LocalPlaybackService.EXTRA_PREVIOUS, state.canSkipLocally(queueId, forward = false))
+            putBoolean(LocalPlaybackService.EXTRA_NEXT, state.canSkipLocally(queueId, forward = true))
+        }
+        controller.sendCustomCommand(SessionCommand(LocalPlaybackService.COMMAND_QUEUE_CONTROLS, Bundle.EMPTY), args)
+    }
+
     private fun playLocally(controller: MediaController, queue: List<QueueItem>, index: Int) {
         if (exiting || restoringData) return
         pendingLocalPlayback = null
@@ -2603,6 +2635,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         controller.shuffleModeEnabled = false
         controller.prepare()
         controller.play()
+        // The queue may already have been observed while the controller was connecting.
+        publishLocalQueueControls(controller)
         _uiState.value.sleepTimer.takeIf { it.phase == SleepTimerPhase.FINISHING_TRACK }?.let(::setLocalSleepBoundary)
     }
 
@@ -2634,6 +2668,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             controller.isPlaying &&
             controller.currentMediaItem?.mediaId == _uiState.value.currentQueueItem?.queueId
         ) {
+            // A command sent immediately after setMediaItems may precede service-side preparation.
+            if (localPlaybackReadyQueueId != controller.currentMediaItem?.mediaId) publishLocalQueueControls(controller)
             localPlaybackReadyQueueId = controller.currentMediaItem?.mediaId
         }
         _uiState.update {
