@@ -7,6 +7,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.util.Log
+import com.linxyi.lsmusic.LsMusicApplication
 import com.linxyi.lsmusic.ui.AppPreferencesStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,10 @@ class ListenBrainzUploadJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         uploadJob?.cancel()
         uploadJob = scope.launch {
+            if (!(application as LsMusicApplication).storageStartup.awaitReady()) {
+                if (isActive) jobFinished(params, true)
+                return@launch
+            }
             val shouldRetry = try {
                 val preferences = AppPreferencesStore(applicationContext).load()
                 val shouldUpload = preferences.listenBrainzEnabled && preferences.listenBrainzToken.isNotBlank()

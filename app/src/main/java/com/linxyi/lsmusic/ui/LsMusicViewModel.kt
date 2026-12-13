@@ -27,7 +27,7 @@ import com.linxyi.lsmusic.artwork.AlbumArtworkRepository
 import com.linxyi.lsmusic.backup.AppBackupCodec
 import com.linxyi.lsmusic.backup.AppBackupData
 import com.linxyi.lsmusic.backup.AppBackupStorage
-import com.linxyi.lsmusic.backup.AppSessionStore
+import com.linxyi.lsmusic.LsMusicApplication
 import com.linxyi.lsmusic.backup.BackupSession
 import com.linxyi.lsmusic.backup.BackupTokenValidation
 import com.linxyi.lsmusic.backup.validateBackupToken
@@ -286,8 +286,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     private val albumThumbnailRequests = Semaphore(2)
     private val listenBrainzPlaybackTracker = ListenBrainzPlaybackTracker()
     private val pendingListenRepository = PendingListenRepository.get(application)
-    private val sessionStore = AppSessionStore(application)
-    private val savedSession = sessionStore.load()
+    private val sessionStore = (application as LsMusicApplication).sessions
+    private val savedSession = sessionStore.current
     private val backupStorage = AppBackupStorage(application, preferenceStore, pendingListenRepository, sessionStore)
     private var importCandidate: AppBackupData? = null
     private var restoringData = false

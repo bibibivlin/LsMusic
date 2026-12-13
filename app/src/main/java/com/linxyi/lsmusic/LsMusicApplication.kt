@@ -12,13 +12,27 @@ import coil3.network.NetworkResponse
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.Options
 import com.linxyi.lsmusic.backup.AppBackupStorage
+import com.linxyi.lsmusic.backup.AppSessionStore
+import com.linxyi.lsmusic.backup.StorageStartup
+import com.linxyi.lsmusic.listenbrainz.PendingListenRepository
 import com.linxyi.lsmusic.playback.cast.CastPhoneMute
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 class LsMusicApplication : Application(), SingletonImageLoader.Factory {
+    internal val sessions by lazy { AppSessionStore(this) }
+    internal lateinit var storageStartup: StorageStartup
+        private set
+
     override fun onCreate() {
         super.onCreate()
         CastPhoneMute.recover(this)
-        AppBackupStorage.recoverInterruptedImport(this)
+        storageStartup = StorageStartup(CoroutineScope(SupervisorJob() + Dispatchers.IO)) {
+            AppBackupStorage.recoverInterruptedImport(this)
+            sessions.load()
+            PendingListenRepository.get(this)
+        }
     }
 
     @OptIn(ExperimentalCoilApi::class)

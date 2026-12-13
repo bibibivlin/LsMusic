@@ -265,7 +265,8 @@ internal class PendingListenDiskStore(context: Context) {
             file.openRead().use { input ->
                 PendingListenJsonCodec.decode(input.bufferedReader(Charsets.UTF_8).readText())
             }
-        } catch (_: FileNotFoundException) {
+        } catch (error: FileNotFoundException) {
+            if (file.baseFile.exists() || File("${file.baseFile.path}.bak").exists()) throw error
             emptyList()
         } catch (error: Throwable) {
             throw IOException("Unable to read pending ListenBrainz records", error)

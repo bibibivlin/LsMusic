@@ -29,12 +29,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,11 +45,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.linxyi.lsmusic.backup.StorageStartup
 import com.linxyi.lsmusic.playback.PlaybackNotificationIntent
 import com.linxyi.lsmusic.playback.VolumeDirection
 import com.linxyi.lsmusic.ui.AppDestination
@@ -64,6 +68,8 @@ import com.linxyi.lsmusic.ui.theme.LsMusicTheme
 class MainActivity : ComponentActivity() {
     private val viewModel: LsMusicViewModel by viewModels()
     private var appliedDarkTheme = false
+    private var initialized = false
+    private var pendingPlaybackIntent = false
     private val handledVolumeKeys = mutableSetOf<Int>()
     private val displayManager by lazy { getSystemService(DisplayManager::class.java) }
     private val galleryDisplayListener = object : DisplayManager.DisplayListener {
@@ -72,8 +78,20 @@ class MainActivity : ComponentActivity() {
         override fun onDisplayChanged(displayId: Int) = Unit
     }
 
-    @SuppressLint("InlinedApi")
     override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val startup = (application as LsMusicApplication).storageStartup
+        if (startup.state.value != StorageStartup.Phase.READY) {
+            setContent { StartupScreen(startup) }
+        }
+        lifecycleScope.launch {
+            startup.state.first { it == StorageStartup.Phase.READY }
+            if (!isFinishing) initializeApp(savedInstanceState == null || pendingPlaybackIntent)
+        }
+    }
+
+    @SuppressLint("InlinedApi")
+    private fun initializeApp(handleIntent: Boolean) {
         val startupPreferences = AppPreferencesStore(this).load()
         appliedDarkTheme = resolvesToDarkTheme(
             mode = startupPreferences.themeMode,
@@ -85,9 +103,9 @@ class MainActivity : ComponentActivity() {
             if (appliedDarkTheme) R.style.LsMusicPlatformThemeDark
             else R.style.LsMusicPlatformThemeLight,
         )
-        super.onCreate(savedInstanceState)
+        initialized = true
         updateGalleryScreen()
-        if (savedInstanceState == null) openPlaybackFromIntent(intent)
+        if (handleIntent) openPlaybackFromIntent(intent)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.uiState.collect { state ->
@@ -180,7 +198,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         displayManager.unregisterDisplayListener(galleryDisplayListener)
-        viewModel.dismissPlaybackVolume()
+        if (initialized) viewModel.dismissPlaybackVolume()
         super.onStop()
     }
 
@@ -191,7 +209,7 @@ class MainActivity : ComponentActivity() {
             else -> return super.onKeyDown(keyCode, event)
         }
         if (event.repeatCount == 0) handledVolumeKeys.remove(keyCode)
-        if (!event.isCanceled && hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        if (initialized && !event.isCanceled && hasWindowFocus() && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             viewModel.adjustRemotePlaybackVolume(direction)
         ) {
             handledVolumeKeys.add(keyCode)
@@ -208,6 +226,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateGalleryScreen() {
+        if (!initialized) return
         val bounds = windowManager.maximumWindowMetrics.bounds
         viewModel.setGalleryScreen(
             screenKey = galleryScreenKey(bounds.width(), bounds.height()),
@@ -218,7 +237,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        openPlaybackFromIntent(intent)
+        if (initialized) openPlaybackFromIntent(intent) else pendingPlaybackIntent = true
     }
 
     private fun openPlaybackFromIntent(intent: Intent?) {
@@ -230,6 +249,26 @@ class MainActivity : ComponentActivity() {
 
 private val Configuration.usesDarkTheme: Boolean
     get() = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+@Composable
+private fun StartupScreen(startup: StorageStartup) {
+    val state by startup.state.collectAsState()
+    LsMusicTheme {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (state == StorageStartup.Phase.FAILED) {
+                Text(stringResource(R.string.storage_startup_failed), textAlign = TextAlign.Center)
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = startup::retry) { Text(stringResource(R.string.retry)) }
+            } else {
+                CircularProgressIndicator()
+            }
+        }
+    }
+}
 
 @Composable
 private fun LocalNetworkPermissionScreen(onRequestPermission: () -> Unit) {
