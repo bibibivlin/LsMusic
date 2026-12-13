@@ -362,6 +362,37 @@ class ListenBrainzTest {
         assertFalse(shouldContinuePendingListenBatchAfter(UnknownHostException("offline")))
     }
 
+    @Test
+    fun playbackTracker_neverReportsTimeFromBeforeOptIn() {
+        val tracker = ListenBrainzPlaybackTracker()
+        val disabled = observation(RemotePlaybackState.PLAYING, 0L).copy(reportingEnabled = false)
+        assertTrue(tracker.observe(disabled, 0L, 1_700_000_000L).isEmpty())
+        assertFalse(tracker.hasActiveSession)
+        val enabled = observation(RemotePlaybackState.PLAYING, 160_000L)
+        val reports = tracker.observe(enabled, 160_000L, 1_700_000_160L)
+        assertTrue(reports.single() is ListenBrainzPlaybackReport.NowPlaying)
+        val finished = requireNotNull(tracker.finish(161_000L, reportingEnabled = true))
+        assertEquals(1_700_000_160L, finished.startedAtEpochSeconds)
+        assertEquals(1_000L, finished.listenedMs)
+        assertFalse(shouldSubmitListen(finished.listenedMs, finished.durationMs, 240, 50))
+    }
+
+    @Test
+    fun playbackTracker_disablingDropsTheSessionAndReenablingDoesNotRepeatNowPlaying() {
+        val tracker = ListenBrainzPlaybackTracker()
+        val playing = observation(RemotePlaybackState.PLAYING, 0L)
+        assertTrue(tracker.observe(playing, 0L, 1_700_000_000L).single() is ListenBrainzPlaybackReport.NowPlaying)
+        assertTrue(tracker.observe(playing.copy(reportingEnabled = false), 160_000L, 1_700_000_160L).isEmpty())
+        assertNull(tracker.finish(161_000L, reportingEnabled = true))
+        val paused = observation(RemotePlaybackState.PAUSED, 170_000L)
+        assertTrue(tracker.observe(paused, 170_000L, 1_700_000_170L).isEmpty())
+        assertFalse(tracker.hasActiveSession)
+        assertTrue(tracker.observe(playing.copy(positionMs = 170_000L), 180_000L, 1_700_000_180L).isEmpty())
+        val finished = requireNotNull(tracker.finish(185_000L, reportingEnabled = true))
+        assertEquals(1_700_000_180L, finished.startedAtEpochSeconds)
+        assertEquals(5_000L, finished.listenedMs)
+    }
+
     private fun pendingListen(id: String) = PendingListen(
         id = id,
         track = track.copy(id = "track-$id"),

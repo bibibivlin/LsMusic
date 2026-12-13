@@ -1996,7 +1996,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     fun setListenBrainzEnabled(enabled: Boolean) {
         if (exiting || restoringData) return
-        if (!enabled) cancelNowPlayingRequest()
+        if (!enabled) {
+            listenBrainzPlaybackTracker.discardSession()
+            cancelNowPlayingRequest()
+        }
         updatePreferences { it.copy(listenBrainzEnabled = enabled) }
         if (enabled && pendingListenRepository.records.value.isNotEmpty()) {
             ListenBrainzUploadScheduler.schedule(getApplication())
@@ -2012,6 +2015,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         listenBrainzTokenValidationJob?.cancel()
         val normalized = token.trim()
         if (normalized.isEmpty()) {
+            listenBrainzPlaybackTracker.discardSession()
             updatePreferences { it.copy(listenBrainzToken = "") }
             cancelNowPlayingRequest()
             pendingListenUploadJob?.cancel()
