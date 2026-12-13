@@ -305,9 +305,15 @@ internal data class LibraryUiState(
     val currentTrackId: String?,
     val playbackState: RemotePlaybackState,
     val artworkRecoveryGeneration: Long = 0L,
+    val currentTrackUri: String? = null,
 ) {
     val isBrowsing: Boolean
         get() = browseLoadStatus == BrowseLoadStatus.LOADING
+
+    // The queue survives a server switch, but object IDs are local to each server.
+    fun isPlaying(track: MediaEntry): Boolean =
+        playbackState == RemotePlaybackState.PLAYING &&
+            currentTrackId == track.id && !currentTrackUri.isNullOrBlank() && currentTrackUri == track.resourceUri
 }
 
 private const val LIBRARY_TOP_ITEM_INDEX = 0
@@ -745,6 +751,7 @@ internal fun LsMusicContent(
         state.albumArtwork,
         state.artworkRecoveryGeneration,
         state.currentTrack?.id,
+        state.currentTrack?.resourceUri,
         state.playbackState,
     ) {
         LibraryUiState(
@@ -760,6 +767,7 @@ internal fun LsMusicContent(
             browseLoadStatus = state.browseLoadStatus,
             albumArtwork = state.albumArtwork,
             currentTrackId = state.currentTrack?.id,
+            currentTrackUri = state.currentTrack?.resourceUri,
             playbackState = state.playbackState,
             artworkRecoveryGeneration = state.artworkRecoveryGeneration,
         )
@@ -1985,7 +1993,7 @@ internal fun AlbumDetailScreen(
                         TrackCollectionRow(
                             track = track,
                             number = index + 1,
-                            isPlaying = state.currentTrackId == track.id && state.playbackState == RemotePlaybackState.PLAYING,
+                            isPlaying = state.isPlaying(track),
                             onPlay = { onPlay(track) },
                             onQueue = { onQueue(track) },
                             modifier = Modifier
@@ -2022,8 +2030,7 @@ internal fun AlbumDetailScreen(
                                         TrackCollectionRow(
                                             track = track,
                                             number = index + 1,
-                                            isPlaying = state.currentTrackId == track.id &&
-                                                state.playbackState == RemotePlaybackState.PLAYING,
+                                            isPlaying = state.isPlaying(track),
                                             onPlay = {},
                                             onQueue = {},
                                             animateHighlight = false,
