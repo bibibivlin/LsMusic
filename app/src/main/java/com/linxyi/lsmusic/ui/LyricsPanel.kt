@@ -29,6 +29,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -45,13 +47,17 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linxyi.lsmusic.R
@@ -159,8 +165,11 @@ private fun LoadedLyrics(
     fontSizeSp: Int,
 ) {
     val lines = document.lines
-    val interpolatedPosition by interpolatedPlaybackPosition(positionMs, durationMs, isPlaying)
-    val activeIndex = activeLyricsLineIndex(lines, interpolatedPosition)
+    val sweepEnabled = effectsEnabled && translationMode != LyricsTranslationMode.CHINESE_ONLY
+    val interpolatedPosition = interpolatedPlaybackPosition(positionMs, durationMs, isPlaying, lines, sweepEnabled)
+    val activeIndex by remember(lines, interpolatedPosition) {
+        derivedStateOf { activeLyricsLineIndex(lines, interpolatedPosition.value) }
+    }
     val listState = rememberLazyListState()
     val isUserDragging by listState.interactionSource.collectIsDraggedAsState()
     var manuallyBrowsing by remember { mutableStateOf(false) }
@@ -260,7 +269,8 @@ private fun LoadedLyrics(
                     LyricsLineContent(
                         line = line,
                         active = active,
-                        positionMs = interpolatedPosition,
+                        position = interpolatedPosition,
+                        sweepEnabled = sweepEnabled,
                         translationMode = translationMode,
                         effectsEnabled = effectsEnabled,
                         fontSizeSp = fontSizeSp,
@@ -328,7 +338,8 @@ private suspend fun centerLyricsLine(
 private fun LyricsLineContent(
     line: LyricsLine,
     active: Boolean,
-    positionMs: Long,
+    position: State<Long>,
+    sweepEnabled: Boolean,
     translationMode: LyricsTranslationMode,
     effectsEnabled: Boolean,
     fontSizeSp: Int,
@@ -344,13 +355,8 @@ private fun LyricsLineContent(
         },
         label = "lyrics-active-line",
     )
-    val sweepProgress = if (active && effectsEnabled && translationMode != LyricsTranslationMode.CHINESE_ONLY) {
-        wordSweepProgress(line, positionMs)
-    } else if (active) {
-        1f
-    } else {
-        0f
-    }
+    val highlight = MaterialTheme.colorScheme.primary
+    var layout by remember(primaryText) { mutableStateOf<TextLayoutResult?>(null) }
     val baseColor = lerp(
         MaterialTheme.colorScheme.onSurface.copy(alpha = .56f),
         MaterialTheme.colorScheme.onSurface.copy(alpha = .30f),
@@ -362,28 +368,32 @@ private fun LyricsLineContent(
         emphasis,
     )
     Column(modifier) {
-        Box(Modifier.fillMaxWidth()) {
-            Text(
-                primaryText,
-                fontSize = fontSizeSp.sp,
-                lineHeight = (fontSizeSp * 1.18f).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = baseColor,
-            )
-            Text(
-                primaryText,
-                modifier = Modifier
-                    .graphicsLayer { alpha = emphasis }
-                    .drawWithContent {
-                        val visibleProgress = if (active) sweepProgress else 1f
-                        clipRect(right = size.width * visibleProgress) { this@drawWithContent.drawContent() }
-                    },
-                fontSize = fontSizeSp.sp,
-                lineHeight = (fontSizeSp * 1.18f).sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
+        Text(
+            primaryText,
+            modifier = Modifier.drawWithContent {
+                drawContent()
+                val textLayout = layout ?: return@drawWithContent
+                if (emphasis <= 0f) return@drawWithContent
+                // Observe the clock only while drawing the active word-timed line.
+                val progress = if (active && sweepEnabled && line.words.isNotEmpty()) {
+                    wordSweepProgress(line, position.value)
+                } else {
+                    1f
+                }
+                if (progress >= 1f) {
+                    drawText(textLayout, color = highlight, alpha = emphasis)
+                } else if (progress > 0f) {
+                    clipPath(lyricsSweepPath(textLayout, progress)) {
+                        drawText(textLayout, color = highlight, alpha = emphasis)
+                    }
+                }
+            },
+            onTextLayout = { layout = it },
+            fontSize = fontSizeSp.sp,
+            lineHeight = (fontSizeSp * 1.18f).sp,
+            fontWeight = FontWeight.SemiBold,
+            color = baseColor,
+        )
         if (secondaryText != null) {
             Spacer(Modifier.height(5.dp))
             Text(
@@ -396,18 +406,54 @@ private fun LyricsLineContent(
     }
 }
 
+// Progress is weighted by UTF-16 lengths, the same offsets used by TextLayoutResult.
+// A selection follows the actual glyphs across soft wraps and mixed text directions.
+internal fun lyricsSweepPath(layout: TextLayoutResult, progress: Float): Path {
+    val length = layout.layoutInput.text.length
+    val cursor = progress.coerceIn(0f, 1f) * length
+    val offset = cursor.toInt()
+    val path = layout.getPathForRange(0, offset)
+    val fraction = cursor - offset
+    if (fraction > 0f && offset < length) {
+        val bounds = layout.getBoundingBox(offset)
+        val width = bounds.width * fraction
+        val partial = if (layout.getBidiRunDirection(offset) == ResolvedTextDirection.Rtl) {
+            bounds.copy(left = bounds.right - width)
+        } else {
+            bounds.copy(right = bounds.left + width)
+        }
+        path.addRect(partial)
+    }
+    return path
+}
+
+internal fun lyricsFrameDelayMs(lines: List<LyricsLine>, positionMs: Long, sweepEnabled: Boolean): Long? {
+    val index = activeLyricsLineIndex(lines, positionMs)
+    val active = lines.getOrNull(index)
+    if (sweepEnabled && active != null && active.words.isNotEmpty()) {
+        val last = active.words.last()
+        val lineStart = active.startMs ?: 0L
+        val start = if (last.startMs < lineStart) lineStart + last.startMs else last.startMs
+        if (positionMs - start < last.durationMs.coerceAtLeast(1L)) return 0L
+    }
+    return lines.getOrNull(index + 1)?.startMs?.minus(positionMs)
+}
+
 @Composable
 private fun interpolatedPlaybackPosition(
     positionMs: Long,
     durationMs: Long,
     isPlaying: Boolean,
-) = produceState(positionMs, positionMs, durationMs, isPlaying) {
+    lines: List<LyricsLine>,
+    sweepEnabled: Boolean,
+) = produceState(positionMs, positionMs, durationMs, isPlaying, lines, sweepEnabled) {
     value = positionMs
-    if (!isPlaying) return@produceState
-    var anchorNanos = 0L
-    while (isActive) {
+    if (!isPlaying || lines.firstOrNull()?.startMs == null) return@produceState
+    val anchorNanos = withFrameNanos { it }
+    while (isActive && (durationMs <= 0L || value < durationMs)) {
+        val waitMs = lyricsFrameDelayMs(lines, value, sweepEnabled) ?: break
+        if (waitMs > 0L) delay(waitMs)
         withFrameNanos { frameNanos ->
-            if (anchorNanos == 0L) anchorNanos = frameNanos
             val elapsedMs = (frameNanos - anchorNanos) / 1_000_000L
             value = interpolatedLyricsPosition(positionMs, elapsedMs, true, durationMs)
         }

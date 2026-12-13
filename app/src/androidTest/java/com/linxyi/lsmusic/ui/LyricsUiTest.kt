@@ -2,6 +2,8 @@ package com.linxyi.lsmusic.ui
 
 import android.view.WindowManager
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,8 +27,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.linxyi.lsmusic.R
 import com.linxyi.lsmusic.dlna.MediaEntry
@@ -310,6 +314,25 @@ class LyricsUiTest {
         compose.runOnIdle {
             assertTrue(retried)
             assertFalse(closed)
+        }
+    }
+
+    @Test
+    fun wordSweepStaysOnTheFirstVisualRowUntilItsLastCharacterIsSung() {
+        val text = "W".repeat(16)
+        lateinit var layout: TextLayoutResult
+        compose.setContent {
+            Text(text, modifier = Modifier.requiredWidth(96.dp), fontSize = 28.sp, onTextLayout = { layout = it })
+        }
+
+        compose.runOnIdle {
+            assertTrue(layout.lineCount > 1)
+            val wrap = layout.getLineStart(1)
+            val firstRow = lyricsSweepPath(layout, (wrap - .5f) / text.length).getBounds()
+            val secondRow = lyricsSweepPath(layout, (wrap + .5f) / text.length).getBounds()
+            assertTrue(firstRow.width > 0f)
+            assertTrue(firstRow.bottom <= layout.getLineTop(1))
+            assertTrue(secondRow.bottom > layout.getLineTop(1))
         }
     }
 
