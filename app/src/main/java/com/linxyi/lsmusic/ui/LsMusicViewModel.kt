@@ -997,6 +997,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    internal fun syncLocalNetworkAccess(): Boolean = dlna.syncLocalNetworkAccess()
+
     fun refreshDevices() {
         if (exiting || restoringData) return
         dlna.refresh()

@@ -1,9 +1,12 @@
 package com.linxyi.lsmusic.dlna
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
@@ -135,7 +138,7 @@ class DlnaController(context: Context) : AutoCloseable {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (stopping || closed) return
+            if (stopping || closed || !bound) return
             val upnp = (binder as? LsUpnpService.LocalBinder)?.upnp
             if (upnp == null) {
                 reportServiceError(UiText.Resource(R.string.error_dlna_service_unrecognized))
@@ -155,24 +158,62 @@ class DlnaController(context: Context) : AutoCloseable {
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            reportServiceError(UiText.Resource(R.string.error_dlna_service_disconnected))
+            if (bound) reportServiceError(UiText.Resource(R.string.error_dlna_service_disconnected))
         }
     }
 
-    private val networkMonitor = DlnaNetworkMonitor(appContext, mainHandler) { rebind ->
-        recoverySignalPending = true
-        startDiscovery(recovery = true, rebind = rebind)
-    }
+    private var networkMonitor: DlnaNetworkMonitor? = null
 
     init {
+        syncLocalNetworkAccess()
+    }
+
+    /** Called on the main thread at creation, on permission results and after returning from Settings. */
+    internal fun syncLocalNetworkAccess(): Boolean {
+        val granted = Build.VERSION.SDK_INT < 37 ||
+            appContext.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+        if (stopping || closed) return granted
+        if (!granted) {
+            if (bound) {
+                disconnect()
+                // Keep remembered selections pinned until discovery can actually finish.
+                _snapshot.value = DlnaSnapshot(isSearching = true)
+            }
+            return false
+        }
+        if (bound) return true
+        _snapshot.update { it.copy(isSearching = true, error = null) }
         bound = appContext.bindService(
             Intent(appContext, LsUpnpService::class.java),
             connection,
             Context.BIND_AUTO_CREATE,
         )
-        if (!bound) {
+        if (bound) {
+            networkMonitor = DlnaNetworkMonitor(appContext, mainHandler) { rebind ->
+                if (bound) {
+                    recoverySignalPending = true
+                    startDiscovery(recovery = true, rebind = rebind)
+                }
+            }
+        } else {
             _snapshot.value = DlnaSnapshot(error = UiText.Resource(R.string.error_dlna_control_start))
         }
+        return true
+    }
+
+    private fun disconnect() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        networkMonitor?.close()
+        networkMonitor = null
+        service?.registry?.removeListener(registryListener)
+        service = null
+        if (bound) appContext.unbindService(connection)
+        bound = false
+        boundLinks = null
+        devices.clear()
+        failedDevices.clear()
+        rawSoapRendererIds.clear()
     }
 
     fun refresh() {
@@ -1178,15 +1219,10 @@ class DlnaController(context: Context) : AutoCloseable {
         if (closed) return
         closed = true
         beginShutdown()
-        networkMonitor.close()
+        disconnect()
         scope.cancel()
-        rawSoapRendererIds.clear()
         commandExecutor.shutdownNow()
         shutdownExecutor.shutdownNow()
-        service?.registry?.removeListener(registryListener)
-        if (bound) appContext.unbindService(connection)
-        bound = false
-        service = null
     }
 
     private fun createDidlMetadata(track: MediaEntry, uri: String): String {
