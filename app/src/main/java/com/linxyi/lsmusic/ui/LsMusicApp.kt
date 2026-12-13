@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -3197,8 +3198,16 @@ internal fun NowPlayingScreen(
         val contentStart = contentPadding.calculateStartPadding(layoutDirection)
         val contentEnd = contentPadding.calculateEndPadding(layoutDirection)
         val contentWidth = maxWidth - contentStart - contentEnd
-        val primaryControlSize = if (tight) 56.dp else if (compact) 68.dp else 82.dp
-        val secondaryControlSize = if (tight) 44.dp else if (compact) 50.dp else 58.dp
+        // Budget for both mode buttons and four gaps even on a tall, narrow phone.
+        val compactControls = compact || contentWidth < 352.dp
+        val tightControls = tight || contentWidth < 292.dp
+        val primaryControlSize = when {
+            contentWidth < 266.dp -> 48.dp
+            tightControls -> 56.dp
+            compactControls -> 68.dp
+            else -> 82.dp
+        }
+        val secondaryControlSize = if (tightControls) 48.dp else if (compactControls) 50.dp else 58.dp
         val controlIconSize = if (compact) 28.dp else 30.dp
         val primaryIconSize = if (compact) 36.dp else 42.dp
         val modeControlSize = 48.dp
@@ -3361,13 +3370,20 @@ internal fun NowPlayingScreen(
                         modifier = Modifier.weight(1f).padding(top = 8.dp),
                     )
                 }
-                val modeControlModifier = if (showControlsBesideTrackInfo) Modifier.size(modeControlSize) else Modifier
-                val skipControlSize = if (showControlsBesideTrackInfo) landscapeSecondaryControlSize else secondaryControlSize
-                val controlSpacing = if (showControlsBesideTrackInfo) landscapeControlSpacing else if (compact) 6.dp else 14.dp
-                Row(
+                val modeControlModifier = Modifier.size(modeControlSize)
+                val skipControlSize = secondaryControlSize
+                val controlSpacing = when {
+                    showControlsBesideTrackInfo -> landscapeControlSpacing
+                    contentWidth < 266.dp -> 0.dp
+                    tightControls -> 4.dp
+                    compactControls -> 6.dp
+                    else -> 14.dp
+                }
+                // Multi-window can leave less than five 48 dp targets. Wrap instead of clipping repeat.
+                FlowRow(
                     modifier = Modifier.playerControlsEnter(180),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(controlSpacing),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(controlSpacing, Alignment.CenterHorizontally),
                 ) {
                     IconButton(onClick = onToggleShuffle, modifier = modeControlModifier) {
                         Icon(
