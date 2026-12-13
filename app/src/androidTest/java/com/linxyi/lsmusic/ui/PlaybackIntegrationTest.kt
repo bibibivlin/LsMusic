@@ -42,6 +42,7 @@ class PlaybackIntegrationTest {
     @Before
     fun requireIsolatedApplication() {
         assumeTrue("Requires the isolated .qa application", context.packageName == "com.linxyi.lsmusic.qa")
+        context.awaitStorageStartup()
         shell("pm grant ${context.packageName} ${Manifest.permission.POST_NOTIFICATIONS}")
         shell("pm grant ${context.packageName} android.permission.ACCESS_LOCAL_NETWORK")
         shell("appops set ${context.packageName} SCHEDULE_EXACT_ALARM allow")

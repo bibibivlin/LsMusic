@@ -31,6 +31,7 @@ class ExitIntegrationTest {
     @Before
     fun requireIsolatedApplication() {
         assumeTrue("Playback integration requires the .qa test application", context.packageName == "com.linxyi.lsmusic.qa")
+        context.awaitStorageStartup()
         listOf(Manifest.permission.POST_NOTIFICATIONS, "android.permission.ACCESS_LOCAL_NETWORK").forEach { permission ->
             val output = instrumentation.uiAutomation.executeShellCommand("pm grant ${context.packageName} $permission")
             ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }

@@ -49,6 +49,7 @@ class PlaybackNotificationNavigationTest {
     @Before
     fun prepareIsolatedApplication() {
         assumeTrue("Requires the isolated .qa application", context.packageName == "com.linxyi.lsmusic.qa")
+        context.awaitStorageStartup()
         listOf(Manifest.permission.POST_NOTIFICATIONS, "android.permission.ACCESS_LOCAL_NETWORK").forEach { permission ->
             ParcelFileDescriptor.AutoCloseInputStream(
                 instrumentation.uiAutomation.executeShellCommand("pm grant ${context.packageName} $permission"),

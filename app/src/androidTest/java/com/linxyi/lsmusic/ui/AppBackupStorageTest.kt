@@ -52,6 +52,34 @@ class AppBackupStorageTest {
         root.deleteRecursively()
     }
 
+    @Test fun missingSessionStartsEmptyButUnreadableSessionDoesNotReplaceTheQueue() {
+        assertEquals(BackupSession(), sessions.load())
+        val original = BackupSession(listOf(QueueItem("first", track)), 0)
+        sessions.save(original)
+        val file = File(context.noBackupFilesDir, "playback-session.json")
+        file.writeText("{")
+        assertTrue(runCatching { sessions.load() }.isFailure)
+        assertEquals(original, sessions.current)
+        assertEquals("{", file.readText())
+        file.delete()
+        file.mkdirs()
+        assertTrue(runCatching { sessions.load() }.isFailure)
+    }
+
+    @Test fun legacyEmptyExitQueueClearsOnlyStaleShuffleHistory() {
+        val order = PlaybackOrder(RepeatMode.ALL, true, setOf("stale"))
+        sessions.save(BackupSession(playbackOrder = order))
+        assertEquals(order.copy(shuffledQueueIds = emptySet()), sessions.load().playbackOrder)
+    }
+
+    @Test fun unreadableRollbackJournalIsRetainedForRetry() {
+        val journal = File(context.noBackupFilesDir, "data-import-rollback.json")
+        journal.writeText("{")
+        assertTrue(runCatching { AppBackupStorage.recoverInterruptedImport(context) }.isFailure)
+        assertEquals("{", journal.readText())
+        assertTrue(storage.needsRecovery())
+    }
+
     @Test fun export_withoutTokenIncludesAllSettingsDevicesSortsFutureKeysAndPendingListens() = runBlocking {
         val generated = UUID.randomUUID().toString()
         val original = AppPreferences(

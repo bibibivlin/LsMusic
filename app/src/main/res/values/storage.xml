@@ -1,0 +1,3 @@
+<resources>
+    <string name="storage_startup_failed">Unable to load saved data. Playback, automatic saves and uploads are paused to protect your data. Check available storage and try again.</string>
+</resources>
