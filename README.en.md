@@ -106,6 +106,8 @@ ListenBrainz reporting is off by default. Before using it:
 
 Only playback that meets the configured threshold becomes a permanent listen. Unuploaded listens are stored on the device when offline and can be retried or deleted under Settings > Network > Pending uploads. Tokens are never included in project code, logs, or Android system backups; you can explicitly choose whether to include them in a manual export.
 
+Before changing tokens, stop reported playback and upload or remove pending listens. If the old token has expired, you can clear it first. When saving a new token, confirm that pending listens belong to the validated account. Importing pending listens also requires account confirmation if a token is already saved or you choose to import one.
+
 ## Backup and transfer
 
 Under Settings > About & data, export a single `.lsmusic.json` file containing settings, remembered devices, per-server album sorting, the playback queue and repeat/shuffle modes, and pending ListenBrainz listens. Choose a local or available cloud location in the system file picker. Audio files and lyrics and artwork caches are not included.

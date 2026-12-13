@@ -9,6 +9,8 @@ data class DataBackupUiState(
     val pendingListenCount: Int = 0,
     val containsSecrets: Boolean = false,
     val message: UiText? = null,
+    val containsListenBrainzToken: Boolean = false,
+    val hasLocalListenBrainzToken: Boolean = false,
 ) {
     val isBusy: Boolean get() = phase in setOf(DataBackupPhase.EXPORTING, DataBackupPhase.READING, DataBackupPhase.IMPORTING)
 }

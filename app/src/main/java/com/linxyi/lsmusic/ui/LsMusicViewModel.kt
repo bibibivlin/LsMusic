@@ -33,7 +33,8 @@ import com.linxyi.lsmusic.backup.BackupTokenValidation
 import com.linxyi.lsmusic.backup.validateBackupToken
 import com.linxyi.lsmusic.backup.nonEmptyBackupSecrets
 import com.linxyi.lsmusic.backup.finishPlaybackForImport
-import com.linxyi.lsmusic.backup.tokenChangeNeedsPlaybackStopped as requiresStoppedPlaybackForTokenChange
+import com.linxyi.lsmusic.backup.TokenChangeDecision
+import com.linxyi.lsmusic.backup.decideTokenChange
 import com.linxyi.lsmusic.backup.persistAndIncludeCurrentListens
 import com.linxyi.lsmusic.backup.UnsupportedBackupVersion
 import com.linxyi.lsmusic.R
@@ -111,6 +112,7 @@ data class ListenBrainzTokenValidationUiState(
     val status: ListenBrainzTokenValidationStatus = ListenBrainzTokenValidationStatus.IDLE,
     val message: UiText? = null,
     val checkedToken: String? = null,
+    val confirmPendingListens: Boolean = false,
 )
 
 private fun ListenBrainzValidationFailure.toUiText(previousTokenKept: Boolean): UiText {
@@ -787,7 +789,14 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     fun inspectDataImport(uri: Uri) {
         if (exiting || restoringData || _uiState.value.dataBackup.isBusy) return
         importCandidate = null
-        _uiState.update { it.copy(dataBackup = DataBackupUiState(phase = DataBackupPhase.READING)) }
+        // Keep the destination credential fixed while the user reviews the import.
+        listenBrainzTokenValidationJob?.cancel()
+        _uiState.update {
+            it.copy(
+                listenBrainzTokenValidation = ListenBrainzTokenValidationUiState(),
+                dataBackup = DataBackupUiState(phase = DataBackupPhase.READING),
+            )
+        }
         viewModelScope.launch {
             try {
                 val data = withContext(Dispatchers.IO) {
@@ -801,6 +810,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     queueCount = data.session.queue.size,
                     pendingListenCount = data.pendingListens.size,
                     containsSecrets = nonEmptyBackupSecrets(data.secrets).isNotEmpty(),
+                    containsListenBrainzToken = preferenceStore.tokenFromBackup(data.secrets).isNotBlank(),
+                    hasLocalListenBrainzToken = it.preferences.listenBrainzToken.isNotBlank(),
                 )) }
             } catch (error: CancellationException) {
                 throw error
@@ -824,7 +835,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(dataBackup = it.dataBackup.copy(phase = DataBackupPhase.IMPORTING, message = null)) }
         viewModelScope.launch {
             val token = preferenceStore.tokenFromBackup(data.secrets).takeIf { includeSecrets }
-            if (tokenChangeNeedsPlaybackStopped(token)) {
+            if (tokenChangeDecision(token, manual = false) != TokenChangeDecision.ALLOW) {
                 showImportTokenPlaybackWarning()
                 return@launch
             }
@@ -839,7 +850,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 )) }
                 return@launch
             }
-            if (tokenChangeNeedsPlaybackStopped(token)) {
+            if (tokenChangeDecision(token, manual = false) != TokenChangeDecision.ALLOW) {
                 showImportTokenPlaybackWarning()
                 return@launch
             }
@@ -854,7 +865,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 pendingListenUploadJob?.cancelAndJoin()
                 listenTrackingJob?.cancelAndJoin()
                 // An interrupted persistence attempt can finish while the jobs are being cancelled.
-                if (tokenChangeNeedsPlaybackStopped(token)) {
+                if (tokenChangeDecision(token, manual = false) != TokenChangeDecision.ALLOW) {
                     showImportTokenPlaybackWarning()
                     return@launch
                 }
@@ -915,16 +926,17 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun tokenChangeNeedsPlaybackStopped(importedToken: String?): Boolean {
+    private fun tokenChangeDecision(candidate: String?, manual: Boolean): TokenChangeDecision {
         val state = _uiState.value
-        return requiresStoppedPlaybackForTokenChange(
+        return decideTokenChange(
             currentToken = state.preferences.listenBrainzToken,
-            importedToken = importedToken,
+            candidate = candidate,
             reportingEnabled = state.preferences.listenBrainzEnabled,
             playbackOrSessionActive = state.playbackState != RemotePlaybackState.STOPPED ||
                 listenBrainzPlaybackTracker.hasActiveSession,
-            hasUnpersistedListens = unpersistedListens.isNotEmpty() ||
-                pendingListenRepository.records.value.any { it.id in pendingImportListenIds },
+            hasUnpersistedListens = unpersistedListens.isNotEmpty(),
+            hasPendingListens = pendingListenRepository.records.value.isNotEmpty(),
+            manual = manual,
         )
     }
 
@@ -2036,7 +2048,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun validateAndSaveListenBrainzToken(token: String) {
-        if (exiting || restoringData) return
+        if (exiting || restoringData || _uiState.value.dataBackup.phase != DataBackupPhase.IDLE) return
         listenBrainzTokenValidationJob?.cancel()
         val normalized = token.trim()
         if (normalized.isEmpty()) {
@@ -2065,28 +2077,16 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             runCatching { listenBrainzClient.validateToken(normalized) }
                 .onSuccess { result ->
                     if (result.valid) {
-                        cancelNowPlayingRequest()
-                        pendingListenUploadJob?.cancel()
-                        ListenBrainzUploadScheduler.cancel(getApplication())
-                        updatePreferences { it.copy(listenBrainzToken = normalized) }
-                        if (
-                            _uiState.value.preferences.listenBrainzEnabled &&
-                            pendingListenRepository.records.value.isNotEmpty()
-                        ) {
-                            ListenBrainzUploadScheduler.schedule(getApplication())
-                            startPendingListenUpload(showFeedback = false)
-                        }
-                        _uiState.update {
-                            it.copy(
-                                listenBrainzTokenValidation = ListenBrainzTokenValidationUiState(
-                                    status = ListenBrainzTokenValidationStatus.VALID,
-                                    message = result.userName?.let { userName ->
-                                        UiText.Resource(R.string.listenbrainz_validation_success_account, listOf(userName))
-                                    } ?: UiText.Resource(R.string.listenbrainz_validation_success),
-                                    checkedToken = normalized,
-                                ),
-                            )
-                        }
+                        val message = result.userName?.let { userName ->
+                            UiText.Resource(R.string.listenbrainz_validation_success_account, listOf(userName))
+                        } ?: UiText.Resource(R.string.listenbrainz_validation_success)
+                        saveValidatedToken(
+                            ListenBrainzTokenValidationUiState(
+                                status = ListenBrainzTokenValidationStatus.VALID,
+                                message = message,
+                                checkedToken = normalized,
+                            ),
+                        )
                     } else {
                         _uiState.update {
                             it.copy(
@@ -2115,6 +2115,46 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
         }
+    }
+
+    fun resolvePendingListensAccount(validation: ListenBrainzTokenValidationUiState, confirmed: Boolean) {
+        if (!validation.confirmPendingListens || _uiState.value.listenBrainzTokenValidation !== validation) return
+        if (confirmed) {
+            saveValidatedToken(validation)
+        } else {
+            _uiState.update { it.copy(listenBrainzTokenValidation = ListenBrainzTokenValidationUiState()) }
+        }
+    }
+
+    private fun saveValidatedToken(validation: ListenBrainzTokenValidationUiState) {
+        if (exiting || restoringData || _uiState.value.dataBackup.phase == DataBackupPhase.PREVIEW) return
+        val token = requireNotNull(validation.checkedToken)
+        // Recheck after validation and confirmation. A listen may have finished while waiting.
+        val decision = tokenChangeDecision(token, manual = true)
+        if (decision == TokenChangeDecision.RESOLVE_LISTENS) {
+            _uiState.update {
+                it.copy(listenBrainzTokenValidation = ListenBrainzTokenValidationUiState(
+                    status = ListenBrainzTokenValidationStatus.ERROR,
+                    message = UiText.Resource(R.string.listenbrainz_change_account_blocked),
+                    checkedToken = token,
+                ))
+            }
+            return
+        }
+        if (decision == TokenChangeDecision.CONFIRM_ACCOUNT && !validation.confirmPendingListens) {
+            // After clearing a token or restoring a token-free backup, ownership cannot be inferred.
+            _uiState.update { it.copy(listenBrainzTokenValidation = validation.copy(confirmPendingListens = true)) }
+            return
+        }
+        cancelNowPlayingRequest()
+        pendingListenUploadJob?.cancel()
+        ListenBrainzUploadScheduler.cancel(getApplication())
+        updatePreferences { it.copy(listenBrainzToken = token) }
+        if (_uiState.value.preferences.listenBrainzEnabled && pendingListenRepository.records.value.isNotEmpty()) {
+            ListenBrainzUploadScheduler.schedule(getApplication())
+            startPendingListenUpload(showFeedback = false)
+        }
+        _uiState.update { it.copy(listenBrainzTokenValidation = validation.copy(confirmPendingListens = false)) }
     }
 
     fun setListenBrainzMinimumSeconds(seconds: Int) = updatePreferences {

@@ -576,6 +576,7 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
             onDismiss = viewModel::dismissSleepTimerPermission,
         )
         ExitProgressDialog(state.exitStatus, state.exitError, viewModel::exitApp)
+        PendingListensAccountDialog(state.listenBrainzTokenValidation, viewModel::resolvePendingListensAccount)
         val dataBackupActions = rememberDataBackupActions(
             state.dataBackup, viewModel::exportData, viewModel::inspectDataImport,
             viewModel::importData, viewModel::dismissDataBackup,

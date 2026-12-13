@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listenbrainz_change_account_blocked">更换令牌前，请停止上报中的播放，并上传或删除待上传记录。若旧令牌已失效，可先清除旧令牌，保存新令牌时再确认记录所属账户。</string>
+    <string name="listenbrainz_confirm_account_title">使用此账户上传待处理的记录？</string>
+    <string name="listenbrainz_confirm_account_body">本机尚未保存令牌。保存后，启用上报时所有待上传记录都可能自动发送到刚刚校验的账户。请确认这些记录属于此账户。</string>
+    <string name="listenbrainz_confirm_account_action">确认并保存</string>
+    <string name="backup_confirm_imported_account">导入的播放记录属于备份中的账户。我同意启用上报后将记录上传到该账户。</string>
+    <string name="backup_confirm_local_account">导入的播放记录属于本机已保存的账户。我同意启用上报后将记录上传到该账户。</string>
+</resources>
