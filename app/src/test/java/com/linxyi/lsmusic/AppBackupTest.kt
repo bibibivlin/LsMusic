@@ -101,6 +101,18 @@ class AppBackupTest {
         }
     }
 
+    @Test fun decode_rejectsUnplayableQueueItemsButAllowsListensWithoutResourceUrls() {
+        for (uri in listOf(null, "", "  ")) {
+            val root = JSONObject(AppBackupCodec.encode(data()))
+            root.getJSONObject("session").getJSONArray("queue").getJSONObject(1)
+                .getJSONObject("track").put("resourceUri", uri)
+            assertThrows(IllegalArgumentException::class.java) { AppBackupCodec.decode(root.toString()) }
+        }
+        val listen = pending.copy(track = track.copy(resourceUri = null))
+        val backup = AppBackupData(preferences, null, BackupSession(), listOf(listen))
+        assertEquals(listOf(listen), AppBackupCodec.decode(AppBackupCodec.encode(backup)).pendingListens)
+    }
+
     @Test fun decode_rejectsWrongTypedPreferencesAndInvalidListenTimes() {
         val root = JSONObject(AppBackupCodec.encode(data()))
         root.getJSONObject("preferences").getJSONObject("future_long").put("value", "not a number")

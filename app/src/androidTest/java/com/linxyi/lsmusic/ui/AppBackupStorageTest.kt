@@ -35,7 +35,7 @@ class AppBackupStorageTest {
     }
     private val preferences = AppPreferencesStore(context)
     private val sessions = AppSessionStore(context)
-    private val track = MediaEntry("track", "album", "Offline track", isContainer = false, didlMetadata = "<original/>")
+    private val track = MediaEntry("track", "album", "Offline track", resourceUri = "http://media.example/test.flac", isContainer = false, didlMetadata = "<original/>")
     private val record = PendingListen("pending", track, 1700000000, 240000, 180000, 1700000180)
     private val disk = PendingListenDiskStore(context)
     private lateinit var pending: PendingListenRepository
