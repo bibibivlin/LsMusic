@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.ForwardingSimpleBasePlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -63,44 +64,24 @@ class LocalPlaybackService : MediaSessionService() {
         })
         // A drag updates the app queue without moving a live ExoPlayer item. Route
         // system skip commands through that same queue, including shuffle/repeat.
-        val sessionPlayer = object : ForwardingPlayer(player) {
+        // Derive both the getter and change events from one state. Raw ExoPlayer
+        // events can otherwise hide skips after the queue shrinks to one item.
+        val capabilities = object : ForwardingSimpleBasePlayer(player) {
+            override fun getState(): State {
+                val state = super.getState()
+                if (state.timeline.isEmpty) return state
+                val commands = state.availableCommands.buildUpon().addAll(
+                    Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                ).build()
+                return state.buildUpon().setAvailableCommands(commands).build()
+            }
+        }
+        val sessionPlayer = object : ForwardingPlayer(capabilities) {
             override fun seekToNext() = skip(next = true)
             override fun seekToNextMediaItem() = skip(next = true)
             override fun seekToPrevious() = skip(next = false)
             override fun seekToPreviousMediaItem() = skip(next = false)
-
-            // Expose both capabilities to MediaSession. Its per-controller command
-            // mask below decides which skips the application queue actually allows.
-            override fun getAvailableCommands(): Player.Commands {
-                val commands = super.getAvailableCommands()
-                if (currentMediaItem == null) return commands
-                return commands.buildUpon().addAll(
-                    Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-                    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-                ).build()
-            }
-
-            override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
-
-            // ForwardingPlayer normally delivers ExoPlayer's raw command set to
-            // listeners. After a removal that can hide skips even when our queue
-            // allows them. Keep change notifications consistent with the getter.
-            private val listeners = mutableMapOf<Player.Listener, Player.Listener>()
-
-            override fun addListener(listener: Player.Listener) {
-                val wrapper = listeners.getOrPut(listener) {
-                    object : Player.Listener by listener {
-                        override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
-                            listener.onAvailableCommandsChanged(getAvailableCommands())
-                        }
-                    }
-                }
-                super.addListener(wrapper)
-            }
-
-            override fun removeListener(listener: Player.Listener) {
-                listeners.remove(listener)?.let { super.removeListener(it) }
-            }
 
             private fun skip(next: Boolean) {
                 val item = currentMediaItem ?: return
