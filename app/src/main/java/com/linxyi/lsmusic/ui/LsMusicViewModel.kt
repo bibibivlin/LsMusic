@@ -2710,6 +2710,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 queue = emptyList(),
                 currentQueueIndex = -1,
+                playbackOrder = it.playbackOrder.resetForQueue(null),
                 playbackState = RemotePlaybackState.STOPPED,
                 positionMs = 0L,
                 bufferedPositionMs = 0L,
