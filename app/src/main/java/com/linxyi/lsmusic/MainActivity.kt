@@ -2,6 +2,7 @@ package com.linxyi.lsmusic
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -9,6 +10,7 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -42,9 +44,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.first
@@ -163,9 +168,18 @@ class MainActivity : ComponentActivity() {
                         checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED,
                 )
             }
+            var needsSettings by rememberSaveable { mutableStateOf(false) }
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
-            ) { granted -> hasLocalNetworkPermission = granted }
+            ) {
+                hasLocalNetworkPermission = viewModel.syncLocalNetworkAccess()
+                needsSettings = !hasLocalNetworkPermission &&
+                    !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                hasLocalNetworkPermission = viewModel.syncLocalNetworkAccess()
+                if (hasLocalNetworkPermission) needsSettings = false
+            }
             val notificationPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestPermission(),
             ) {}
@@ -188,8 +202,17 @@ class MainActivity : ComponentActivity() {
                     dynamicColor = startupDynamicColor,
                     presetPalette = startupPresetPalette,
                 ) {
-                    LocalNetworkPermissionScreen {
-                        permissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                    LocalNetworkPermissionScreen(needsSettings) {
+                        if (needsSettings) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(this, R.string.permission_settings_unavailable, Toast.LENGTH_LONG).show()
+                                needsSettings = false
+                            }
+                        } else {
+                            permissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                        }
                     }
                 }
             }
@@ -266,9 +289,9 @@ private val Configuration.usesDarkTheme: Boolean
     get() = uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
 
 @Composable
-private fun LocalNetworkPermissionScreen(onRequestPermission: () -> Unit) {
+private fun LocalNetworkPermissionScreen(needsSettings: Boolean, onRequestPermission: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().padding(32.dp),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -289,7 +312,9 @@ private fun LocalNetworkPermissionScreen(onRequestPermission: () -> Unit) {
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(28.dp))
-        Button(onClick = onRequestPermission) { Text(stringResource(R.string.permission_allow_local_network)) }
+        Button(onClick = onRequestPermission) {
+            Text(stringResource(if (needsSettings) R.string.permission_open_app_settings else R.string.permission_allow_local_network))
+        }
     }
 }
 
