@@ -2,7 +2,7 @@ package com.linxyi.lsmusic
 
 import com.linxyi.lsmusic.backup.AppBackupData
 import com.linxyi.lsmusic.backup.BackupSession
-import com.linxyi.lsmusic.backup.finishPlaybackForImport
+import com.linxyi.lsmusic.backup.finishEligibleListen
 import com.linxyi.lsmusic.backup.persistAndIncludeCurrentListens
 import com.linxyi.lsmusic.backup.TokenChangeDecision
 import com.linxyi.lsmusic.backup.decideTokenChange
@@ -47,29 +47,29 @@ class BackupPlaybackReportingTest {
         val tracker = ListenBrainzPlaybackTracker()
         tracker.observe(RemotePlaybackState.PLAYING, 0)
         tracker.observe(RemotePlaybackState.PAUSED, 60_000)
-        val record = finishPlaybackForImport(tracker, preferences, 150_000, 1_700_000_150L)
+        val record = finishEligibleListen(tracker, preferences, 150_000, 1_700_000_150L)
         assertNotNull(record)
         assertEquals(60_000L, record!!.listenedMs)
         assertEquals(1_700_000_000L, record.startedAtEpochSeconds)
         assertEquals(1_700_000_150L, record.queuedAtEpochSeconds)
         assertFalse(tracker.hasActiveSession)
-        assertNull(finishPlaybackForImport(tracker, preferences, 160_000, 1_700_000_160L))
+        assertNull(finishEligibleListen(tracker, preferences, 160_000, 1_700_000_160L))
     }
 
     @Test fun importDoesNotCreateAListenBelowThresholdOrWhenReportingWasDisabled() {
         val short = ListenBrainzPlaybackTracker()
         short.observe(RemotePlaybackState.PLAYING, 0)
-        assertNull(finishPlaybackForImport(short, preferences, 59_000, 1_700_000_059L))
+        assertNull(finishEligibleListen(short, preferences, 59_000, 1_700_000_059L))
         val disabled = ListenBrainzPlaybackTracker()
         disabled.observe(RemotePlaybackState.PLAYING, 0)
-        assertNull(finishPlaybackForImport(disabled, preferences.copy(listenBrainzEnabled = false), 300_000, 1_700_000_300L))
+        assertNull(finishEligibleListen(disabled, preferences.copy(listenBrainzEnabled = false), 300_000, 1_700_000_300L))
     }
 
     @Test fun importUsesTheOriginalPercentageThresholdWhenDurationThresholdIsNotMet() {
         val tracker = ListenBrainzPlaybackTracker()
         tracker.observe(RemotePlaybackState.PLAYING, 0)
         val rules = preferences.copy(listenBrainzMinimumSeconds = 240, listenBrainzMinimumPercent = 30)
-        val record = finishPlaybackForImport(tracker, rules, 90_000, 1_700_000_090L)
+        val record = finishEligibleListen(tracker, rules, 90_000, 1_700_000_090L)
         assertNotNull(record)
         assertEquals(90_000L, record!!.listenedMs)
     }

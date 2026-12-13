@@ -32,7 +32,7 @@ import com.linxyi.lsmusic.backup.BackupSession
 import com.linxyi.lsmusic.backup.BackupTokenValidation
 import com.linxyi.lsmusic.backup.validateBackupToken
 import com.linxyi.lsmusic.backup.nonEmptyBackupSecrets
-import com.linxyi.lsmusic.backup.finishPlaybackForImport
+import com.linxyi.lsmusic.backup.finishEligibleListen
 import com.linxyi.lsmusic.backup.TokenChangeDecision
 import com.linxyi.lsmusic.backup.decideTokenChange
 import com.linxyi.lsmusic.backup.persistAndIncludeCurrentListens
@@ -914,7 +914,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 cancelAlbumArtworkResolution()
                 browseJob?.cancel()
                 libraryBrowseStore.clear()
-                finishPlaybackForImport(
+                finishEligibleListen(
                     tracker = listenBrainzPlaybackTracker,
                     preferences = before.preferences,
                     stoppedAtElapsedMs = stoppedAtElapsedMs,
@@ -946,13 +946,15 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     private fun tokenChangeDecision(candidate: String?, manual: Boolean): TokenChangeDecision {
         val state = _uiState.value
+        val savingStoppedPlayback = pendingListenRepository.stoppedPlaybackWriter.isWriting
+        if (!manual && savingStoppedPlayback) return TokenChangeDecision.RESOLVE_LISTENS
         return decideTokenChange(
             currentToken = state.preferences.listenBrainzToken,
             candidate = candidate,
             reportingEnabled = state.preferences.listenBrainzEnabled,
             playbackOrSessionActive = state.playbackState != RemotePlaybackState.STOPPED ||
                 listenBrainzPlaybackTracker.hasActiveSession,
-            hasUnpersistedListens = unpersistedListens.isNotEmpty(),
+            hasUnpersistedListens = savingStoppedPlayback || unpersistedListens.isNotEmpty(),
             hasPendingListens = pendingListenRepository.records.value.isNotEmpty(),
             manual = manual,
         )
@@ -2773,25 +2775,15 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         exitPreferences = state.preferences
         exitRendererId = systemAudio.stop(sendRendererStop = false) ?: remoteRendererToStopOnExit(state)
-        val configured = exitPreferences.listenBrainzEnabled && exitPreferences.listenBrainzToken.isNotBlank()
         listenTrackingJob?.cancel()
         // Natural completion may already have persisted this listen just before exit cancelled
         // its foreground upload. Reuse that record instead of losing the short upload attempt.
         lastFinishedListen?.takeIf {
             it.track.id == state.currentTrack?.id && it.track.resourceUri == state.currentTrack?.resourceUri
         }?.let { exitRecordIds += it.id }
-        listenBrainzPlaybackTracker.finish(SystemClock.elapsedRealtime(), configured)?.let { report ->
-            if (shouldSubmitListen(
-                    listenedMs = report.listenedMs,
-                    durationMs = report.durationMs,
-                    minimumSeconds = exitPreferences.listenBrainzMinimumSeconds,
-                    minimumPercent = exitPreferences.listenBrainzMinimumPercent,
-                )
-            ) {
-                val record = PendingListen.fromReport(report, System.currentTimeMillis() / 1_000L)
-                unpersistedListens[record.id] = record
-            }
-        }
+        finishEligibleListen(
+            listenBrainzPlaybackTracker, exitPreferences, SystemClock.elapsedRealtime(), System.currentTimeMillis() / 1_000L,
+        )?.let { record -> unpersistedListens[record.id] = record }
         exitRecordIds.addAll(unpersistedListens.keys)
         nowPlayingJob?.cancel()
         cancelNowPlayingRequest()
@@ -2914,7 +2906,23 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         MediaController.releaseFuture(controllerFuture)
     }
 
+    private fun finishLocalPlaybackOnClear() {
+        val state = _uiState.value
+        if (exiting || restoringData || state.usesSystemAudio || state.selectedRendererId != LOCAL_RENDERER_ID) return
+        val record = finishEligibleListen(
+            listenBrainzPlaybackTracker, state.preferences, SystemClock.elapsedRealtime(), System.currentTimeMillis() / 1_000L,
+        ) ?: return
+        // viewModelScope has already been cancelled. Do not retry lastFinishedListen, which may have uploaded.
+        val application = getApplication<Application>()
+        pendingListenRepository.stoppedPlaybackWriter.save(
+            record,
+            onSaved = { ListenBrainzUploadScheduler.schedule(application) },
+            onFailure = { Log.w(TAG, "Could not persist or schedule a listen after local playback stopped") },
+        )
+    }
+
     override fun onCleared() {
+        finishLocalPlaybackOnClear()
         systemAudio.stop()
         cancelSleepTimer()
         playbackCommandGeneration++

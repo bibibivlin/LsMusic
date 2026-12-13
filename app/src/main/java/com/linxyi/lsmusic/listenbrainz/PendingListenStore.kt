@@ -127,6 +127,8 @@ class PendingListenRepository internal constructor(
     val records: StateFlow<List<PendingListen>> = _records.asStateFlow()
     val isUploading: StateFlow<Boolean> = _isUploading.asStateFlow()
 
+    internal val stoppedPlaybackWriter = StoppedPlaybackWriter(::enqueue)
+
     internal fun suspendUploadsForImport() {
         uploadsSuspended = true
         activeUpload?.cancel()
