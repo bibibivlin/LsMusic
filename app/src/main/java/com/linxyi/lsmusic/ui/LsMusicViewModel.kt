@@ -1000,7 +1000,12 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     fun refreshDevices() {
         if (exiting || restoringData) return
         dlna.refresh()
-        retryCurrentBrowse()
+        val state = _uiState.value
+        if (state.canRefreshDirectory && browseJob?.isActive != true) {
+            browse(requireNotNull(state.browsePageKey), keepVisible = true, manualRefresh = true)
+        } else if (state.browseLoadStatus != BrowseLoadStatus.LOADED) {
+            retryCurrentBrowse()
+        }
     }
 
     fun selectServer(id: String) {
@@ -2245,7 +2250,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun browse(key: BrowsePageKey, keepVisible: Boolean = false) {
+    private fun browse(key: BrowsePageKey, keepVisible: Boolean = false, manualRefresh: Boolean = false) {
         browseJob?.cancel()
         browseNeedsConnection = false
         val generation = libraryBrowseStore.beginRequest(key)
@@ -2267,6 +2272,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             } catch (failure: DlnaRequestException) {
                 if (!libraryBrowseStore.isLatestRequest(key, generation) || _uiState.value.browsePageKey != key) return@launch
                 browseNeedsConnection = failure.connectionLost
+                if (manualRefresh) showError(failure.error)
                 if (!keepVisible) {
                     _uiState.update {
                         it.copy(

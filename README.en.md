@@ -38,6 +38,8 @@ Android 12 or later is required. The `SHA256SUMS.txt` file in a release can be u
 3. In Settings, scan for and select a music library and a player.
 4. Browse the library and tap a song, album, or playlist to start playback.
 
+After adding or removing music on the server, select **Scan devices and refresh this folder** in Settings. The previous list remains available if the refresh fails.
+
 If no remote player is available, choose this device as the player.
 
 The Settings home page keeps the complete media-library and player selection area. Appearance, Playback, Lyrics, and Network open as separate pages with slide and fade transitions. About & data provides backup and import, the app version, project home page, privacy information, and open-source notices. Predictive back gestures animate the current page as you swipe.
