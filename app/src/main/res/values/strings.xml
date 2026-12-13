@@ -141,6 +141,7 @@
     <string name="settings_devices_title">Music library and players</string>
     <string name="settings_scanning_devices">Scanning the local network for DLNA devices…</string>
     <string name="settings_choose_source">Choose a music source and playback target.</string>
+    <string name="scan_and_refresh_directory">Scan devices and refresh this folder</string>
     <string name="scan_local_network">Scan local network</string>
     <string name="exit">Exit</string>
     <string name="settings_gallery_size">Cover size</string>

@@ -187,7 +187,10 @@ internal fun SettingsScreen(
                             Icon(Icons.Rounded.Refresh, null)
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.scan_local_network))
+                        Text(stringResource(
+                            if (state.canRefreshDirectory) R.string.scan_and_refresh_directory
+                            else R.string.scan_local_network,
+                        ))
                     }
                 }
             }

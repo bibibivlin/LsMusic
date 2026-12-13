@@ -135,6 +135,7 @@
     <string name="settings_devices_title">媒体库与播放设备</string>
     <string name="settings_scanning_devices">正在扫描局域网内的 DLNA 设备…</string>
     <string name="settings_choose_source">选择音乐来源和播放目标。</string>
+    <string name="scan_and_refresh_directory">扫描设备并刷新当前目录</string>
     <string name="scan_local_network">扫描局域网设备</string>
     <string name="exit">退出</string>
     <string name="settings_gallery_size">封面大小</string>

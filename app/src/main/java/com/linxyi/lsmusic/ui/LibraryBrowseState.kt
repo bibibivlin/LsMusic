@@ -20,6 +20,11 @@ enum class BrowseLoadStatus {
     FAILED,
 }
 
+// A loaded empty directory is refreshable too. Navigation itself still uses the cache.
+internal val LsMusicUiState.canRefreshDirectory: Boolean
+    get() = !usesSystemAudio && browseLoadStatus == BrowseLoadStatus.LOADED &&
+        browsePageKey != null && browsePageKey.serverId == selectedServerId
+
 internal enum class LibraryContentStatus {
     LOADING,
     NO_SERVER,
