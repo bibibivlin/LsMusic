@@ -344,7 +344,9 @@ class DlnaController(context: Context) : AutoCloseable {
             }
 
             override fun received(actionInvocation: ActionInvocation<*>, didl: DIDLContent) {
-                val rawDidl = actionInvocation.getOutput("Result")?.value?.toString()
+                val originalItems = if (didl.items.isEmpty()) emptyMap() else {
+                    indexOriginalDidlItems(actionInvocation.getOutput("Result")?.value?.toString())
+                }
                 val folders = didl.containers.map { container ->
                     val artworkCandidates = artworkCandidates(container)
                     val artists = container.getPropertyValues(DIDLObject.Property.UPNP.ARTIST::class.java)
@@ -390,7 +392,7 @@ class DlnaController(context: Context) : AutoCloseable {
                             artists.firstOrNull { it.role.equals("AlbumArtist", ignoreCase = true) }
                                 ?.name.orEmpty()
                         }.ifBlank { item.creator.orEmpty() }
-                    val originalDidlMetadata = extractOriginalItemMetadata(rawDidl, item.id)
+                    val originalDidlMetadata = originalItems[item.id]
                         ?: runCatching { DIDLParser().generate(DIDLContent().apply { addItem(item) }) }
                             .onFailure { Log.w(TAG, "Unable to preserve source DIDL metadata for ${item.id}", it) }
                             .getOrNull()
@@ -1206,17 +1208,6 @@ class DlnaController(context: Context) : AutoCloseable {
               </item>
             </DIDL-Lite>
         """.trimIndent()
-    }
-
-    /** Preserves vendor extensions and exact resource attributes from the server-provided item. */
-    private fun extractOriginalItemMetadata(rawDidl: String?, itemId: String): String? {
-        if (rawDidl.isNullOrBlank()) return null
-        val root = Regex("<DIDL-Lite\\b([^>]*)>", RegexOption.IGNORE_CASE).find(rawDidl) ?: return null
-        val item = Regex(
-            "<item\\b(?=[^>]*\\bid\\s*=\\s*[\\\"']${Regex.escape(itemId)}[\\\"'])[^>]*>.*?</item>",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).find(rawDidl) ?: return null
-        return "<DIDL-Lite${root.groupValues[1]}>${item.value}</DIDL-Lite>"
     }
 
     private fun xmlEscape(value: String): String = buildString(value.length) {
