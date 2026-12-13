@@ -3329,7 +3329,7 @@ internal fun NowPlayingScreen(
                         loadState = state.lyricsLoadState,
                         positionMs = state.positionMs,
                         durationMs = state.durationMs,
-                        isPlaying = state.playbackState == RemotePlaybackState.PLAYING,
+                        isPlaying = state.isOutputPlaying,
                         translationMode = state.preferences.lyricsTranslationMode,
                         sourceVisible = state.preferences.lyricsSourceVisible,
                         effectsEnabled = state.preferences.lyricsEffectsEnabled,
@@ -3350,7 +3350,7 @@ internal fun NowPlayingScreen(
                 PlaybackProgress(
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
-                    isPlaying = state.playbackState == RemotePlaybackState.PLAYING,
+                    isPlaying = state.isOutputPlaying,
                     playbackGeneration = state.playbackGeneration,
                     seekGeneration = state.seekGeneration,
                     queueId = state.currentQueueItem?.queueId,
