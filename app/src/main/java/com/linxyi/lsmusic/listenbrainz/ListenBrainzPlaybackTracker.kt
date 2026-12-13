@@ -38,13 +38,18 @@ class ListenBrainzPlaybackTracker {
         var lastObservedAtMs: Long,
         var lastPositionMs: Long,
         var wasPlaying: Boolean,
-        var nowPlayingSent: Boolean,
     )
 
     private var session: Session? = null
     private var naturallyCompletedKey: String? = null
+    private var nowPlayingKey: String? = null
 
     internal val hasActiveSession: Boolean get() = session != null
+
+    /** Forget the interval immediately, even when a state collector misses a rapid off/on toggle. */
+    internal fun discardSession() {
+        session = null
+    }
 
     /** Finalizes only the existing session; it cannot fabricate playback during initialization. */
     fun finish(elapsedRealtimeMs: Long, reportingEnabled: Boolean): ListenBrainzPlaybackReport.Finished? {
@@ -69,13 +74,18 @@ class ListenBrainzPlaybackTracker {
             }
         }
 
+        if (!observation.reportingEnabled) {
+            discardSession()
+            return emptyList()
+        }
+
         session?.let { active ->
             active.accumulateUntil(elapsedRealtimeMs)
-            active.durationMs = observation.durationMs.takeIf { it > 0L } ?: active.durationMs
             val trackChanged = observedKey != active.key
+            if (!trackChanged && observation.durationMs > 0L) active.durationMs = observation.durationMs
             val stopped = observation.playbackState == RemotePlaybackState.STOPPED
             if (trackChanged || stopped) {
-                if (observation.reportingEnabled) reports += active.finishedReport()
+                reports += active.finishedReport()
                 session = null
             }
         }
@@ -95,15 +105,14 @@ class ListenBrainzPlaybackTracker {
                 lastObservedAtMs = elapsedRealtimeMs,
                 lastPositionMs = observation.positionMs,
                 wasPlaying = true,
-                nowPlayingSent = false,
             )
+            if (nowPlayingKey != observedKey) {
+                reports += ListenBrainzPlaybackReport.NowPlaying(observation.track, observation.durationMs.coerceAtLeast(0L))
+                nowPlayingKey = observedKey
+            }
         }
 
         session?.let { active ->
-            if (!active.nowPlayingSent && observation.reportingEnabled && observation.playbackState == RemotePlaybackState.PLAYING) {
-                reports += ListenBrainzPlaybackReport.NowPlaying(active.track, active.durationMs)
-                active.nowPlayingSent = true
-            }
             active.wasPlaying = observation.playbackState == RemotePlaybackState.PLAYING
             active.lastObservedAtMs = elapsedRealtimeMs
 
@@ -115,7 +124,7 @@ class ListenBrainzPlaybackTracker {
             )
             active.lastPositionMs = observation.positionMs
             if (reachedEnd) {
-                if (observation.reportingEnabled) reports += active.finishedReport()
+                reports += active.finishedReport()
                 naturallyCompletedKey = active.key
                 session = null
             }

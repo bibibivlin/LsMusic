@@ -75,24 +75,69 @@ object LyricsParser {
         val originalLines = if (timedWords.isNotEmpty()) timedWords else parseLrcLines(original.orEmpty())
         if (originalLines.isEmpty()) return null
 
-        val merged = if (originalLines.any { it.startMs != null }) {
-            originalLines.map { line ->
-                val translated = line.startMs?.let { start ->
-                    translationLines
-                        .asSequence()
-                        .filter { it.startMs != null }
-                        .minByOrNull { abs(it.startMs!! - start) }
-                        ?.takeIf { abs(it.startMs!! - start) <= TRANSLATION_TOLERANCE_MS }
-                        ?.original
-                }
-                line.copy(translation = translated?.takeIf(String::isNotBlank))
-            }
+        val merged = if (originalLines.first().startMs != null) {
+            alignTimedTranslations(originalLines, translationLines)
         } else {
             originalLines.mapIndexed { index, line ->
                 line.copy(translation = translationLines.getOrNull(index)?.original?.takeIf(String::isNotBlank))
             }
         }
         return LyricsDocument(provider, merged).takeIf(LyricsDocument::hasVisibleText)
+    }
+
+    private fun alignTimedTranslations(
+        originals: List<LyricsLine>,
+        translations: List<LyricsLine>,
+    ): List<LyricsLine> {
+        // Each parser returns either sorted timed lines or a completely untimed document.
+        if (translations.firstOrNull()?.startMs == null) return originals
+        val merged = originals.toMutableList()
+        var i = 0
+        var j = 0
+        fun pairLines() {
+            merged[i] = originals[i].copy(translation = translations[j].original)
+            i++
+            j++
+        }
+
+        // Reserve exact matches first. Pair the gaps in order, skipping a surplus
+        // line when the following one is closer. Neither cursor ever moves back.
+        fun alignGap(originalEnd: Int, translationEnd: Int) {
+            while (i < originalEnd && j < translationEnd) {
+                val start = originals[i].startMs!!
+                val translation = translations[j].startMs!!
+                val delta = start - translation
+                val surplus = (originalEnd - i) - (translationEnd - j)
+                when {
+                    delta < -TRANSLATION_TOLERANCE_MS -> i++
+                    delta > TRANSLATION_TOLERANCE_MS -> j++
+                    surplus > 0 && abs(originals[i + 1].startMs!! - translation) < abs(delta) -> i++
+                    surplus < 0 && abs(translations[j + 1].startMs!! - start) < abs(delta) -> j++
+                    else -> pairLines()
+                }
+            }
+            i = originalEnd
+            j = translationEnd
+        }
+
+        var original = 0
+        var translated = 0
+        while (original < originals.size && translated < translations.size) {
+            val start = originals[original].startMs!!
+            val other = translations[translated].startMs!!
+            when {
+                start < other -> original++
+                start > other -> translated++
+                else -> {
+                    alignGap(original, translated)
+                    pairLines()
+                    original++
+                    translated++
+                }
+            }
+        }
+        alignGap(originals.size, translations.size)
+        return merged
     }
 
     internal fun parseLrcLines(value: String): List<LyricsLine> {

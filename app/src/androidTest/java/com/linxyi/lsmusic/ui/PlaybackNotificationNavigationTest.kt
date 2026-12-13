@@ -10,7 +10,6 @@ import android.media.session.MediaSession
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
@@ -49,6 +48,7 @@ class PlaybackNotificationNavigationTest {
     @Before
     fun prepareIsolatedApplication() {
         assumeTrue("Requires the isolated .qa application", context.packageName == "com.linxyi.lsmusic.qa")
+        context.awaitStorageStartup()
         listOf(Manifest.permission.POST_NOTIFICATIONS, "android.permission.ACCESS_LOCAL_NETWORK").forEach { permission ->
             ParcelFileDescriptor.AutoCloseInputStream(
                 instrumentation.uiAutomation.executeShellCommand("pm grant ${context.packageName} $permission"),
@@ -90,12 +90,10 @@ class PlaybackNotificationNavigationTest {
 
     @Test
     fun remoteNotificationAndMediaSessionOpenPlayerInExistingActivity() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        withPlaybackActivity { activity ->
             lateinit var viewModel: LsMusicViewModel
-            lateinit var activity: MainActivity
-            scenario.onActivity { started ->
-                activity = started
-                viewModel = ViewModelProvider(started)[LsMusicViewModel::class.java]
+            instrumentation.runOnMainSync {
+                viewModel = ViewModelProvider(activity)[LsMusicViewModel::class.java]
                 assertReportingIsDisabled(viewModel)
             }
             try {
@@ -110,7 +108,6 @@ class PlaybackNotificationNavigationTest {
                 assertBothEntrancesOpenPlayer(notification, activity, viewModel)
             } finally {
                 context.stopService(Intent(context, RemotePlaybackService::class.java))
-                finishScenario(scenario, activity)
             }
         }
     }
@@ -119,12 +116,10 @@ class PlaybackNotificationNavigationTest {
     fun localNotificationAndMediaSessionOpenPlayerWithoutInterruptingPlayback() {
         val audio = createSilentWave()
         try {
-            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            withPlaybackActivity { activity ->
                 lateinit var viewModel: LsMusicViewModel
-                lateinit var activity: MainActivity
-                scenario.onActivity { started ->
-                    activity = started
-                    viewModel = ViewModelProvider(started)[LsMusicViewModel::class.java]
+                instrumentation.runOnMainSync {
+                    viewModel = ViewModelProvider(activity)[LsMusicViewModel::class.java]
                     assertReportingIsDisabled(viewModel)
                     viewModel.selectRenderer(LsMusicViewModel.LOCAL_RENDERER_ID)
                     viewModel.playNow(MediaEntry(
@@ -150,7 +145,7 @@ class PlaybackNotificationNavigationTest {
                     assertEquals(generation, viewModel.uiState.value.playbackGeneration)
                     assertEquals("notification-local-fixture", viewModel.uiState.value.currentTrack?.id)
                 } finally {
-                    finishScenario(scenario, activity) { viewModel.clearQueue() }
+                    instrumentation.runOnMainSync { viewModel.clearQueue() }
                 }
             }
         } finally {
@@ -195,17 +190,17 @@ class PlaybackNotificationNavigationTest {
         }
     }
 
-    private fun finishScenario(
-        scenario: ActivityScenario<MainActivity>,
-        activity: MainActivity,
-        cleanup: () -> Unit = {},
-    ) {
-        // Avoid waiting for the now-playing screen's ongoing animations before finishing it.
-        instrumentation.runOnMainSync {
-            cleanup()
-            activity.finish()
+    // A notification replaces the launch intent. Finish the original activity
+    // directly so teardown does not depend on ActivityScenario matching it again.
+    private fun withPlaybackActivity(block: (MainActivity) -> Unit) {
+        val launch = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = instrumentation.startActivitySync(launch) as MainActivity
+        try {
+            block(activity)
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+            waitFor { activity.isDestroyed }
         }
-        waitFor { scenario.state == Lifecycle.State.DESTROYED }
     }
 
     private fun assertReportingIsDisabled(viewModel: LsMusicViewModel) {

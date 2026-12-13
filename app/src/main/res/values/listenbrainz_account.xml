@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listenbrainz_change_account_blocked">Stop reporting playback and upload or remove pending listens before changing the token. If the old token expired, clear it first and confirm the account when saving the new one.</string>
+    <string name="listenbrainz_confirm_account_title">Use this account for pending listens?</string>
+    <string name="listenbrainz_confirm_account_body">No token is saved on this device. Saving this token allows all pending listens to upload to the validated account when reporting is enabled. Confirm only if these listens belong to this account.</string>
+    <string name="listenbrainz_confirm_account_action">Confirm and save</string>
+    <string name="backup_confirm_imported_account">The imported listens belong to the account in this backup. Allow uploads to that account when reporting is enabled.</string>
+    <string name="backup_confirm_local_account">The imported listens belong to the account already saved on this device. Allow uploads to that account when reporting is enabled.</string>
+</resources>

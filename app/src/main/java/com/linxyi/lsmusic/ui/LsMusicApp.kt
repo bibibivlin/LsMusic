@@ -50,6 +50,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -304,14 +305,23 @@ internal data class LibraryUiState(
     val currentTrackId: String?,
     val playbackState: RemotePlaybackState,
     val artworkRecoveryGeneration: Long = 0L,
+    val currentTrackUri: String? = null,
 ) {
     val isBrowsing: Boolean
         get() = browseLoadStatus == BrowseLoadStatus.LOADING
+
+    // The queue survives a server switch, but object IDs are local to each server.
+    fun isPlaying(track: MediaEntry): Boolean =
+        playbackState == RemotePlaybackState.PLAYING &&
+            currentTrackId == track.id && !currentTrackUri.isNullOrBlank() && currentTrackUri == track.resourceUri
 }
 
 private const val LIBRARY_TOP_ITEM_INDEX = 0
 private const val LIBRARY_SEARCH_ITEM_INDEX = 1
-private data class LibrarySearchScrollRequest(val index: Int, val offset: Int)
+private sealed interface LibrarySearchScrollRequest {
+    data object FirstMatch : LibrarySearchScrollRequest
+    data class Restore(val position: BrowseScrollPosition) : LibrarySearchScrollRequest
+}
 private val ReorderEdgeScrollSize = 72.dp
 private val ReorderMaximumScrollPerFrame = 20.dp
 internal val ReorderVisualPadding = 8.dp
@@ -566,6 +576,7 @@ fun LsMusicApp(viewModel: LsMusicViewModel) {
             onDismiss = viewModel::dismissSleepTimerPermission,
         )
         ExitProgressDialog(state.exitStatus, state.exitError, viewModel::exitApp)
+        PendingListensAccountDialog(state.listenBrainzTokenValidation, viewModel::resolvePendingListensAccount)
         val dataBackupActions = rememberDataBackupActions(
             state.dataBackup, viewModel::exportData, viewModel::inspectDataImport,
             viewModel::importData, viewModel::dismissDataBackup,
@@ -744,6 +755,7 @@ internal fun LsMusicContent(
         state.albumArtwork,
         state.artworkRecoveryGeneration,
         state.currentTrack?.id,
+        state.currentTrack?.resourceUri,
         state.playbackState,
     ) {
         LibraryUiState(
@@ -759,6 +771,7 @@ internal fun LsMusicContent(
             browseLoadStatus = state.browseLoadStatus,
             albumArtwork = state.albumArtwork,
             currentTrackId = state.currentTrack?.id,
+            currentTrackUri = state.currentTrack?.resourceUri,
             playbackState = state.playbackState,
             artworkRecoveryGeneration = state.artworkRecoveryGeneration,
         )
@@ -1269,11 +1282,10 @@ internal fun LibraryDirectoryScreen(
         if (query.isBlank()) orderedEntries else orderedEntries.filter { it.matchesLibraryQuery(query) }
     }
     val gridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = initialBrowseItemIndex(
-            entries = visibleEntries,
-            viewState = initialViewState,
-            headerCount = LIBRARY_GRID_HEADER_COUNT,
-        ),
+        // The lazy state only consumes its initial position once per page.
+        initialFirstVisibleItemIndex = remember(pageKey) {
+            initialBrowseItemIndex(visibleEntries, initialViewState, LIBRARY_GRID_HEADER_COUNT)
+        },
         initialFirstVisibleItemScrollOffset = initialViewState.scrollOffset.coerceAtLeast(0),
     )
     val searchFocusRequester = remember { FocusRequester() }
@@ -1324,19 +1336,10 @@ internal fun LibraryDirectoryScreen(
             unfilteredPosition = currentBrowsePosition()
         }
         if (query.isNotBlank() && nextQuery.isBlank()) {
-            pendingSearchScroll = unfilteredPosition?.let { position ->
-                LibrarySearchScrollRequest(
-                    index = browseItemIndex(orderedEntries, position, LIBRARY_GRID_HEADER_COUNT),
-                    offset = position.scrollOffset,
-                )
-            }
+            pendingSearchScroll = unfilteredPosition?.let { LibrarySearchScrollRequest.Restore(it) }
             unfilteredPosition = null
         } else if (nextQuery.isNotBlank() && floatingSearchExpanded) {
-            val hasMatches = orderedEntries.any { it.matchesLibraryQuery(nextQuery) }
-            pendingSearchScroll = LibrarySearchScrollRequest(
-                index = if (hasMatches) LIBRARY_GRID_HEADER_COUNT else LIBRARY_TOP_ITEM_INDEX,
-                offset = if (hasMatches) -floatingResultInsetPx else 0,
-            )
+            pendingSearchScroll = LibrarySearchScrollRequest.FirstMatch
         }
         query = nextQuery
     }
@@ -1578,7 +1581,16 @@ internal fun LibraryDirectoryScreen(
             // Apply the request after the filtered item provider has been updated, but before
             // its next layout. Otherwise the old, shorter result set can clamp the restore index.
             pendingSearchScroll?.let { request ->
-                gridState.requestScrollToItem(request.index, request.offset)
+                when (request) {
+                    LibrarySearchScrollRequest.FirstMatch -> {
+                        if (visibleEntries.isEmpty()) gridState.requestScrollToItem(LIBRARY_TOP_ITEM_INDEX)
+                        else gridState.requestScrollToItem(LIBRARY_GRID_HEADER_COUNT, -floatingResultInsetPx)
+                    }
+                    is LibrarySearchScrollRequest.Restore -> gridState.requestScrollToItem(
+                        browseItemIndex(orderedEntries, request.position, LIBRARY_GRID_HEADER_COUNT),
+                        request.position.scrollOffset,
+                    )
+                }
                 pendingSearchScroll = null
             }
         }
@@ -1813,11 +1825,10 @@ internal fun AlbumDetailScreen(
     }
     val trackCount = tracks.size
     val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialBrowseItemIndex(
-            entries = tracks,
-            viewState = initialViewState,
-            headerCount = ALBUM_DETAIL_HEADER_COUNT,
-        ),
+        // The lazy state only consumes its initial position once per page.
+        initialFirstVisibleItemIndex = remember(pageKey) {
+            initialBrowseItemIndex(tracks, initialViewState, ALBUM_DETAIL_HEADER_COUNT)
+        },
         initialFirstVisibleItemScrollOffset = initialViewState.scrollOffset.coerceAtLeast(0),
     )
     val summaryScrollState = rememberScrollState()
@@ -1984,7 +1995,7 @@ internal fun AlbumDetailScreen(
                         TrackCollectionRow(
                             track = track,
                             number = index + 1,
-                            isPlaying = state.currentTrackId == track.id && state.playbackState == RemotePlaybackState.PLAYING,
+                            isPlaying = state.isPlaying(track),
                             onPlay = { onPlay(track) },
                             onQueue = { onQueue(track) },
                             modifier = Modifier
@@ -2021,8 +2032,7 @@ internal fun AlbumDetailScreen(
                                         TrackCollectionRow(
                                             track = track,
                                             number = index + 1,
-                                            isPlaying = state.currentTrackId == track.id &&
-                                                state.playbackState == RemotePlaybackState.PLAYING,
+                                            isPlaying = state.isPlaying(track),
                                             onPlay = {},
                                             onQueue = {},
                                             animateHighlight = false,
@@ -2918,7 +2928,7 @@ private suspend fun PointerInputScope.detectQueueReorderGestures(
 }
 
 @Composable
-private fun QueueScreen(
+internal fun QueueScreen(
     state: LsMusicUiState,
     onPlay: (String) -> Unit,
     onRemove: (Int) -> Unit,
@@ -3086,7 +3096,14 @@ private fun QueueScreen(
                         Icons.Rounded.DragHandle,
                         stringResource(R.string.reorder_queue, item.title),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
+                            .reorderActions(
+                                enabled = reorderState.draggedItemKey == null &&
+                                    state.queue.getOrNull(index)?.queueId == queueItem.key,
+                                index = index,
+                                count = state.queue.size,
+                                onMove = onMove,
+                            )
                             .onGloballyPositioned { coordinates ->
                                 dragHandles[queueItem.key] = QueueDragHandleInfo(
                                     itemKey = queueItem.key,
@@ -3197,8 +3214,16 @@ internal fun NowPlayingScreen(
         val contentStart = contentPadding.calculateStartPadding(layoutDirection)
         val contentEnd = contentPadding.calculateEndPadding(layoutDirection)
         val contentWidth = maxWidth - contentStart - contentEnd
-        val primaryControlSize = if (tight) 56.dp else if (compact) 68.dp else 82.dp
-        val secondaryControlSize = if (tight) 44.dp else if (compact) 50.dp else 58.dp
+        // Budget for both mode buttons and four gaps even on a tall, narrow phone.
+        val compactControls = compact || contentWidth < 352.dp
+        val tightControls = tight || contentWidth < 292.dp
+        val primaryControlSize = when {
+            contentWidth < 266.dp -> 48.dp
+            tightControls -> 56.dp
+            compactControls -> 68.dp
+            else -> 82.dp
+        }
+        val secondaryControlSize = if (tightControls) 48.dp else if (compactControls) 50.dp else 58.dp
         val controlIconSize = if (compact) 28.dp else 30.dp
         val primaryIconSize = if (compact) 36.dp else 42.dp
         val modeControlSize = 48.dp
@@ -3212,7 +3237,7 @@ internal fun NowPlayingScreen(
             contentWidth >= minTrackInfoWidth + trackInfoSpacing + landscapeControlsWidth
         val sectionSpacing = if (tight) 4.dp else if (compact) 8.dp else 16.dp
         // The repeat button has room for its touch target beyond the visible end of the seek line.
-        val repeatButtonOutset = if (showControlsBesideTrackInfo) 16.dp else 0.dp
+        val repeatButtonOutset = if (showControlsBesideTrackInfo) 17.dp else 0.dp
         val repeatMode = state.playbackOrder.repeatMode
 
         Column(
@@ -3313,7 +3338,7 @@ internal fun NowPlayingScreen(
                         loadState = state.lyricsLoadState,
                         positionMs = state.positionMs,
                         durationMs = state.durationMs,
-                        isPlaying = state.playbackState == RemotePlaybackState.PLAYING,
+                        isPlaying = state.isOutputPlaying,
                         translationMode = state.preferences.lyricsTranslationMode,
                         sourceVisible = state.preferences.lyricsSourceVisible,
                         effectsEnabled = state.preferences.lyricsEffectsEnabled,
@@ -3334,7 +3359,7 @@ internal fun NowPlayingScreen(
                 PlaybackProgress(
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
-                    isPlaying = state.playbackState == RemotePlaybackState.PLAYING,
+                    isPlaying = state.isOutputPlaying,
                     playbackGeneration = state.playbackGeneration,
                     seekGeneration = state.seekGeneration,
                     queueId = state.currentQueueItem?.queueId,
@@ -3361,13 +3386,20 @@ internal fun NowPlayingScreen(
                         modifier = Modifier.weight(1f).padding(top = 8.dp),
                     )
                 }
-                val modeControlModifier = if (showControlsBesideTrackInfo) Modifier.size(modeControlSize) else Modifier
-                val skipControlSize = if (showControlsBesideTrackInfo) landscapeSecondaryControlSize else secondaryControlSize
-                val controlSpacing = if (showControlsBesideTrackInfo) landscapeControlSpacing else if (compact) 6.dp else 14.dp
-                Row(
+                val modeControlModifier = Modifier.size(modeControlSize)
+                val skipControlSize = secondaryControlSize
+                val controlSpacing = when {
+                    showControlsBesideTrackInfo -> landscapeControlSpacing
+                    contentWidth < 266.dp -> 0.dp
+                    tightControls -> 4.dp
+                    compactControls -> 6.dp
+                    else -> 14.dp
+                }
+                // Multi-window can leave less than five 48 dp targets. Wrap instead of clipping repeat.
+                FlowRow(
                     modifier = Modifier.playerControlsEnter(180),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(controlSpacing),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(controlSpacing, Alignment.CenterHorizontally),
                 ) {
                     IconButton(onClick = onToggleShuffle, modifier = modeControlModifier) {
                         Icon(

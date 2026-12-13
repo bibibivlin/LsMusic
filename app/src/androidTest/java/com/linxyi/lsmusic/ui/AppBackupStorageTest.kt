@@ -16,6 +16,7 @@ import com.linxyi.lsmusic.dlna.DlnaDeviceKind
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.listenbrainz.PendingListen
 import com.linxyi.lsmusic.listenbrainz.PendingListenDiskStore
+import com.linxyi.lsmusic.listenbrainz.PendingListenJsonCodec
 import com.linxyi.lsmusic.listenbrainz.PendingListenRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -35,7 +36,7 @@ class AppBackupStorageTest {
     }
     private val preferences = AppPreferencesStore(context)
     private val sessions = AppSessionStore(context)
-    private val track = MediaEntry("track", "album", "Offline track", isContainer = false, didlMetadata = "<original/>")
+    private val track = MediaEntry("track", "album", "Offline track", resourceUri = "http://media.example/test.flac", isContainer = false, didlMetadata = "<original/>")
     private val record = PendingListen("pending", track, 1700000000, 240000, 180000, 1700000180)
     private val disk = PendingListenDiskStore(context)
     private lateinit var pending: PendingListenRepository
@@ -50,6 +51,72 @@ class AppBackupStorageTest {
     @After fun clear() {
         listOf("ls_music_preferences", "ls_music_secrets").forEach { context.getSharedPreferences(it, 0).edit().clear().commit() }
         root.deleteRecursively()
+    }
+
+    @Test fun missingSessionStartsEmptyButUnreadableSessionDoesNotReplaceTheQueue() {
+        assertEquals(BackupSession(), sessions.load())
+        val original = BackupSession(listOf(QueueItem("first", track)), 0)
+        sessions.save(original)
+        val file = File(context.noBackupFilesDir, "playback-session.json")
+        file.writeText("{")
+        assertTrue(runCatching { sessions.load() }.isFailure)
+        assertEquals(original, sessions.current)
+        assertEquals("{", file.readText())
+        file.delete()
+        file.mkdirs()
+        assertTrue(runCatching { sessions.load() }.isFailure)
+    }
+
+    @Test fun legacyEmptyExitQueueClearsOnlyStaleShuffleHistory() {
+        val order = PlaybackOrder(RepeatMode.ALL, true, setOf("stale"))
+        sessions.save(BackupSession(playbackOrder = order))
+        assertEquals(order.copy(shuffledQueueIds = emptySet()), sessions.load().playbackOrder)
+    }
+
+    @Test fun unreadableRollbackJournalIsRetainedForRetry() {
+        val journal = File(context.noBackupFilesDir, "data-import-rollback.json")
+        journal.writeText("{")
+        assertTrue(runCatching { AppBackupStorage.recoverInterruptedImport(context) }.isFailure)
+        assertEquals("{", journal.readText())
+        assertTrue(storage.needsRecovery())
+    }
+
+    @Test fun migrateLegacyPendingQueueOnceAndKeepOrderingAcrossRestarts() {
+        val legacy = File(context.filesDir, "listenbrainz/pending-listens.json")
+        legacy.parentFile!!.mkdirs()
+        val large = record.copy(id = "large", track = track.copy(didlMetadata = "x".repeat(300_000)))
+        val original = PendingListenJsonCodec.encode(listOf(record, large))
+        legacy.writeText(original)
+        assertEquals(listOf(record, large), disk.load())
+        assertFalse(legacy.exists())
+        val changed = record.copy(attemptCount = 4, lastAttemptAtEpochSeconds = 1700000400L)
+        disk.saveRecord(record.id, changed)
+        assertEquals(listOf(changed, large), PendingListenDiskStore(context).load())
+        disk.saveRecord(record.id, null)
+        // Simulate a crash after schema commit but before removing the old snapshot.
+        legacy.writeText(original)
+        assertEquals(listOf(large), PendingListenDiskStore(context).load())
+        assertFalse(legacy.exists())
+        disk.saveRecord(record.id, record)
+        assertEquals(listOf(large, record), disk.load())
+    }
+
+    @Test fun corruptLegacyQueueRemainsAvailableUntilMigrationCommits() {
+        val legacy = File(context.filesDir, "listenbrainz/pending-listens.json")
+        legacy.parentFile!!.mkdirs()
+        legacy.writeText("{")
+        assertTrue(runCatching { disk.load() }.isFailure)
+        assertEquals("{", legacy.readText())
+        legacy.writeText(PendingListenJsonCodec.encode(listOf(record)))
+        assertEquals(listOf(record), disk.load())
+        assertFalse(legacy.exists())
+    }
+
+    @Test fun failedBulkReplacementRollsBackWithoutOverwritingThePreviousRows() {
+        disk.save(listOf(record))
+        val duplicate = record.copy(id = "same")
+        assertTrue(runCatching { disk.save(listOf(duplicate, duplicate)) }.isFailure)
+        assertEquals(listOf(record), PendingListenDiskStore(context).load())
     }
 
     @Test fun export_withoutTokenIncludesAllSettingsDevicesSortsFutureKeysAndPendingListens() = runBlocking {

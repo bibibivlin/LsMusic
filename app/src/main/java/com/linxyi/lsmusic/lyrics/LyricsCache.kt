@@ -169,7 +169,7 @@ internal class LyricsDiskCache(
     companion object {
         private const val MAGIC = 0x4C534C59
         private const val FORMAT_VERSION = 1
-        private const val CACHE_KEY_VERSION = "lyrics-v3"
+        private const val CACHE_KEY_VERSION = "lyrics-v4"
         private const val MAX_LINES = 10_000
         private const val MAX_WORDS_PER_LINE = 2_000
         private const val MAX_STRING_BYTES = 2 * 1024 * 1024

@@ -1,6 +1,9 @@
 package com.linxyi.lsmusic
 
 import com.linxyi.lsmusic.dlna.MediaEntry
+import com.linxyi.lsmusic.ui.LsMusicUiState
+import com.linxyi.lsmusic.ui.LsMusicViewModel
+import com.linxyi.lsmusic.ui.canSkipLocally
 import com.linxyi.lsmusic.ui.QueueItem
 import com.linxyi.lsmusic.ui.PlaybackOrder
 import com.linxyi.lsmusic.ui.RepeatMode
@@ -24,6 +27,47 @@ class PlaybackOrderTest {
             isContainer = false,
         )
     }.map { QueueItem(it.id, it) }
+
+    @Test
+    fun systemSkipFollowsCurrentQueueOrderAndRejectsObsoleteCommands() {
+        val current = queue.last()
+        val state = LsMusicUiState(
+            selectedRendererId = LsMusicViewModel.LOCAL_RENDERER_ID,
+            queue = listOf(current) + queue.dropLast(1),
+            currentQueueIndex = 0,
+        )
+        assertTrue(state.canSkipLocally(current.queueId, forward = true))
+        assertFalse(state.canSkipLocally(current.queueId, forward = false))
+        assertFalse(state.canSkipLocally(queue.first().queueId, forward = true))
+        assertFalse(state.copy(selectedRendererId = "remote").canSkipLocally(current.queueId, forward = true))
+        val exhausted = state.copy(playbackOrder = PlaybackOrder(
+            shuffleEnabled = true, shuffledQueueIds = queue.map { it.queueId }.toSet(),
+        ))
+        assertFalse(exhausted.canSkipLocally(current.queueId, forward = true))
+        assertTrue(exhausted.copy(
+            playbackOrder = exhausted.playbackOrder.copy(repeatMode = RepeatMode.ALL),
+        ).canSkipLocally(current.queueId, forward = true))
+    }
+
+    @Test
+    fun localSkipAvailabilityTracksBothEdgesAndSingleItemRepeatModes() {
+        val last = LsMusicUiState(
+            selectedRendererId = LsMusicViewModel.LOCAL_RENDERER_ID,
+            queue = queue,
+            currentQueueIndex = queue.lastIndex,
+        )
+        val id = queue.last().queueId
+        assertTrue(last.canSkipLocally(id, forward = false))
+        assertFalse(last.canSkipLocally(id, forward = true))
+        for (repeat in RepeatMode.entries) {
+            val single = last.copy(
+                queue = listOf(queue.last()), currentQueueIndex = 0,
+                playbackOrder = PlaybackOrder(repeatMode = repeat),
+            )
+            assertFalse(single.canSkipLocally(id, forward = false))
+            assertEquals(repeat == RepeatMode.ALL, single.canSkipLocally(id, forward = true))
+        }
+    }
 
     @Test
     fun shuffle_doesNotRepeatUntilEveryTrackHasPlayed() {

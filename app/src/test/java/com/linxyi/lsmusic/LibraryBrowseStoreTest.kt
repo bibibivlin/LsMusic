@@ -9,6 +9,8 @@ import com.linxyi.lsmusic.ui.LibraryBrowseStore
 import com.linxyi.lsmusic.ui.LibraryContentStatus
 import com.linxyi.lsmusic.ui.LibraryFastScrollRange
 import com.linxyi.lsmusic.ui.LibraryPageKind
+import com.linxyi.lsmusic.ui.LsMusicUiState
+import com.linxyi.lsmusic.ui.canRefreshDirectory
 import com.linxyi.lsmusic.ui.albumArtworkRetryDelayMillis
 import com.linxyi.lsmusic.ui.browseItemIndex
 import com.linxyi.lsmusic.ui.directionalPrefetchRange
@@ -25,6 +27,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryBrowseStoreTest {
+    @Test
+    fun refresh_replacesEvenAnEmptyCachedPageAndPreservesItsView() {
+        val key = BrowsePageKey("server", "folder")
+        val state = LsMusicUiState(
+            browseLoadStatus = BrowseLoadStatus.LOADED, selectedServerId = key.serverId, browsePageKey = key,
+        )
+        assertTrue(state.canRefreshDirectory)
+        assertFalse(state.copy(selectedServerId = "other").canRefreshDirectory)
+        assertFalse(state.copy(browseLoadStatus = BrowseLoadStatus.LOADING).canRefreshDirectory)
+        val pages = LibraryBrowseStore()
+        val view = BrowseViewState(query = "artist", useGrid = false)
+        pages.storeEntries(key, emptyList())
+        pages.storeViewState(key, view)
+        val old = pages.beginRequest(key)
+        val refresh = pages.beginRequest(key)
+        assertEquals(emptyList<MediaEntry>(), pages.page(key)?.entries)
+        assertFalse(pages.isLatestRequest(key, old))
+        assertTrue(pages.isLatestRequest(key, refresh))
+        val entries = listOf(MediaEntry("1", "folder", "Artist", isContainer = true))
+        pages.storeEntries(key, entries)
+        assertEquals(view, pages.page(key)?.viewState)
+        assertEquals(entries, pages.page(key)?.entries)
+    }
+
     @Test
     fun libraryContentStatus_keepsColdStartPhasesInOneLoadingState() {
         assertEquals(

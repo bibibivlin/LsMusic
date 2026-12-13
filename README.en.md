@@ -26,7 +26,7 @@ L's Music is an Android DLNA / UPnP music controller. Browse music libraries on 
 ## Download and installation
 
 1. Open [GitHub Releases](https://github.com/bibibivlin/LsMusic/releases).
-2. Download an APK such as `LsMusic-v1.6.0.apk`.
+2. Download an APK such as `LsMusic-vX.Y.Z.apk`.
 3. Follow Android's prompt to allow installation from the current unknown-source app, then finish the installation.
 
 Android 12 or later is required. The `SHA256SUMS.txt` file in a release can be used to verify the download.
@@ -37,6 +37,8 @@ Android 12 or later is required. The `SHA256SUMS.txt` file in a release can be u
 2. Open L's Music and grant the required local-network and notification permissions.
 3. In Settings, scan for and select a music library and a player.
 4. Browse the library and tap a song, album, or playlist to start playback.
+
+After adding or removing music on the server, select **Scan devices and refresh this folder** in Settings. The previous list remains available if the refresh fails.
 
 If no remote player is available, choose this device as the player.
 
@@ -60,6 +62,8 @@ Settings > Playback provides the same controls for local and DLNA playback:
 - **Volume control** is off by default. Turn it on to adjust the selected DLNA player with the phone’s volume buttons while the app is open. The overlay near the bottom shows the player name and offers minus and plus buttons. It shows the target volume while you adjust it and checks the player’s volume once you stop. Remote players need to support DLNA volume control. When this device is selected, Android shows its system volume panel.
 
 The queue allows duplicate songs as separate entries. Tapping an entry in the queue always plays that occurrence. Pause/resume, previous/next, and system media controls are unaffected by the library playback preferences.
+
+Local playback and the sleep timer continue in the background and while the screen is locked. Removing the app from Recents stops local playback and cancels the timer. For remote playback, this closes the controls on your phone, but the speaker may keep playing. To stop the speaker too, stop playback in the app first or choose Exit.
 
 The same page includes a **sleep timer** with 15, 30, 45, 60, and 90 minute presets and custom durations from 1 to 180 minutes. You can view the remaining time, restart the timer, or cancel it. The app remembers your last duration and mode, but you must start each timer explicitly. On first use, grant Alarms & reminders access in Android settings before the countdown starts. Pausing, changing tracks or players, running in the background, and locking the screen do not reset the countdown.
 
@@ -101,6 +105,8 @@ ListenBrainz reporting is off by default. Before using it:
 3. Enable reporting and, if needed, adjust the minimum playback duration or percentage.
 
 Only playback that meets the configured threshold becomes a permanent listen. Unuploaded listens are stored on the device when offline and can be retried or deleted under Settings > Network > Pending uploads. Tokens are never included in project code, logs, or Android system backups; you can explicitly choose whether to include them in a manual export.
+
+Before changing tokens, stop reported playback and upload or remove pending listens. If the old token has expired, you can clear it first. When saving a new token, confirm that pending listens belong to the validated account. Importing pending listens also requires account confirmation if a token is already saved or you choose to import one.
 
 ## Backup and transfer
 

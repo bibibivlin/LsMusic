@@ -31,6 +31,7 @@ class ExitIntegrationTest {
     @Before
     fun requireIsolatedApplication() {
         assumeTrue("Playback integration requires the .qa test application", context.packageName == "com.linxyi.lsmusic.qa")
+        context.awaitStorageStartup()
         listOf(Manifest.permission.POST_NOTIFICATIONS, "android.permission.ACCESS_LOCAL_NETWORK").forEach { permission ->
             val output = instrumentation.uiAutomation.executeShellCommand("pm grant ${context.packageName} $permission")
             ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
@@ -57,6 +58,9 @@ class ExitIntegrationTest {
             waitFor { viewModel.uiState.value.positionMs > 500L }
             waitFor { context.getSystemService(NotificationManager::class.java).activeNotifications.isNotEmpty() }
             scenario.onActivity {
+                if (!viewModel.uiState.value.playbackOrder.shuffleEnabled) viewModel.toggleShuffle()
+                if (viewModel.uiState.value.playbackOrder.repeatMode == RepeatMode.NONE) viewModel.cycleRepeatMode()
+                assertTrue(viewModel.uiState.value.playbackOrder.shuffledQueueIds.isNotEmpty())
                 viewModel.exitApp()
                 viewModel.exitApp()
             }
@@ -70,6 +74,15 @@ class ExitIntegrationTest {
                 reopened.onActivity { activity ->
                     val fresh = ViewModelProvider(activity)[LsMusicViewModel::class.java]
                     assertNull(fresh.uiState.value.currentTrack)
+                    val restored = fresh.uiState.value.playbackOrder
+                    assertTrue(restored.shuffleEnabled)
+                    assertTrue(restored.shuffledQueueIds.isEmpty())
+                    assertNotEquals(RepeatMode.NONE, restored.repeatMode)
+                    // Restore the defaults for later tests sharing this isolated app.
+                    fresh.toggleShuffle()
+                    repeat(2) {
+                        if (fresh.uiState.value.playbackOrder.repeatMode != RepeatMode.NONE) fresh.cycleRepeatMode()
+                    }
                     fresh.exitApp()
                 }
                 waitFor { reopened.state == Lifecycle.State.DESTROYED }

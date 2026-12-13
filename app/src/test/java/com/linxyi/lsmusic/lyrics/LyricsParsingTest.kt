@@ -60,6 +60,47 @@ class LyricsParsingTest {
     }
 
     @Test
+    fun translationReservesExactMatchesAndNeverReusesMissingRows() {
+        val document = requireNotNull(
+            LyricsParser.parse(
+                LyricsProviderId.NETEASE,
+                original = "[00:01.00]A\n[00:01.30]B\n[00:01.60]C\n[00:01.80]D",
+                translation = "[00:01.30]乙\n[00:01.75]丁",
+            ),
+        )
+
+        assertEquals(listOf(null, "乙", null, "丁"), document.lines.map { it.translation })
+    }
+
+    @Test
+    fun translationKeepsDuplicateTimestampsInOrderAndSkipsExtraRows() {
+        val document = requireNotNull(
+            LyricsParser.parse(
+                LyricsProviderId.QQ,
+                original = "[00:01]A\n[00:01]B\n[00:02]C",
+                translation = "[00:01]甲\n[00:01]乙\n[00:01.8]extra\n[00:02.05]丙",
+            ),
+        )
+
+        assertEquals(listOf("甲", "乙", "丙"), document.lines.map { it.translation })
+    }
+
+    @Test
+    fun translationAcceptsTheToleranceBoundaryAndKeepsPlainLyricsByIndex() {
+        val timed = requireNotNull(
+            LyricsParser.parse(
+                LyricsProviderId.QQ,
+                original = "[00:01]A\n[00:02]B",
+                translation = "[00:01.350]甲\n[00:02.351]乙",
+            ),
+        )
+        val plain = requireNotNull(LyricsParser.parse(LyricsProviderId.QQ, "A\nB", "甲\n乙"))
+
+        assertEquals(listOf("甲", null), timed.lines.map { it.translation })
+        assertEquals(listOf("甲", "乙"), plain.lines.map { it.translation })
+    }
+
+    @Test
     fun qrc_supportsTimestampsAfterEachWord() {
         val document = requireNotNull(
             LyricsParser.parse(

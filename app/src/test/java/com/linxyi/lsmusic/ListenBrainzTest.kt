@@ -109,6 +109,37 @@ class ListenBrainzTest {
     }
 
     @Test
+    fun playbackTracker_usesTheOutgoingDurationWhenSwitchingTracks() {
+        fun checkSwitch(fromMs: Long, toMs: Long, expectedSubmission: Boolean) {
+            val tracker = ListenBrainzPlaybackTracker()
+            val first = observation(RemotePlaybackState.PLAYING, 0L).copy(durationMs = fromMs)
+            val next = first.copy(track = track.copy(id = "next"), playbackGeneration = 2L, durationMs = toMs)
+            tracker.observe(first, 0L, 1_700_000_000L)
+            val reports = tracker.observe(next, 40_000L, 1_700_000_040L)
+            val finished = reports.first() as ListenBrainzPlaybackReport.Finished
+            assertEquals(fromMs, finished.durationMs)
+            assertEquals(40_000L, finished.listenedMs)
+            assertEquals(expectedSubmission, shouldSubmitListen(finished.listenedMs, finished.durationMs, 240, 50))
+            assertEquals(toMs, (reports.last() as ListenBrainzPlaybackReport.NowPlaying).durationMs)
+        }
+
+        checkSwitch(300_000L, 60_000L, expectedSubmission = false)
+        checkSwitch(60_000L, 300_000L, expectedSubmission = true)
+        checkSwitch(0L, 60_000L, expectedSubmission = false)
+    }
+
+    @Test
+    fun playbackTracker_acceptsLateDurationOnlyForTheCurrentGeneration() {
+        val tracker = ListenBrainzPlaybackTracker()
+        val initial = observation(RemotePlaybackState.PLAYING, 0L).copy(durationMs = 0L)
+        tracker.observe(initial, 0L, 1_700_000_000L)
+        tracker.observe(initial.copy(durationMs = 90_000L), 1_000L, 1_700_000_001L)
+        val next = initial.copy(playbackGeneration = 2L, durationMs = 120_000L)
+        val reports = tracker.observe(next, 40_000L, 1_700_000_040L)
+        assertEquals(90_000L, (reports.first() as ListenBrainzPlaybackReport.Finished).durationMs)
+    }
+
+    @Test
     fun playbackTracker_countsOnlyTimeSpentPlaying() {
         val tracker = ListenBrainzPlaybackTracker()
 
@@ -329,6 +360,37 @@ class ListenBrainzTest {
         assertFalse(shouldContinuePendingListenBatchAfter(ListenBrainzHttpException(401, "invalid token")))
         assertFalse(shouldContinuePendingListenBatchAfter(ListenBrainzHttpException(503, "unavailable")))
         assertFalse(shouldContinuePendingListenBatchAfter(UnknownHostException("offline")))
+    }
+
+    @Test
+    fun playbackTracker_neverReportsTimeFromBeforeOptIn() {
+        val tracker = ListenBrainzPlaybackTracker()
+        val disabled = observation(RemotePlaybackState.PLAYING, 0L).copy(reportingEnabled = false)
+        assertTrue(tracker.observe(disabled, 0L, 1_700_000_000L).isEmpty())
+        assertFalse(tracker.hasActiveSession)
+        val enabled = observation(RemotePlaybackState.PLAYING, 160_000L)
+        val reports = tracker.observe(enabled, 160_000L, 1_700_000_160L)
+        assertTrue(reports.single() is ListenBrainzPlaybackReport.NowPlaying)
+        val finished = requireNotNull(tracker.finish(161_000L, reportingEnabled = true))
+        assertEquals(1_700_000_160L, finished.startedAtEpochSeconds)
+        assertEquals(1_000L, finished.listenedMs)
+        assertFalse(shouldSubmitListen(finished.listenedMs, finished.durationMs, 240, 50))
+    }
+
+    @Test
+    fun playbackTracker_disablingDropsTheSessionAndReenablingDoesNotRepeatNowPlaying() {
+        val tracker = ListenBrainzPlaybackTracker()
+        val playing = observation(RemotePlaybackState.PLAYING, 0L)
+        assertTrue(tracker.observe(playing, 0L, 1_700_000_000L).single() is ListenBrainzPlaybackReport.NowPlaying)
+        assertTrue(tracker.observe(playing.copy(reportingEnabled = false), 160_000L, 1_700_000_160L).isEmpty())
+        assertNull(tracker.finish(161_000L, reportingEnabled = true))
+        val paused = observation(RemotePlaybackState.PAUSED, 170_000L)
+        assertTrue(tracker.observe(paused, 170_000L, 1_700_000_170L).isEmpty())
+        assertFalse(tracker.hasActiveSession)
+        assertTrue(tracker.observe(playing.copy(positionMs = 170_000L), 180_000L, 1_700_000_180L).isEmpty())
+        val finished = requireNotNull(tracker.finish(185_000L, reportingEnabled = true))
+        assertEquals(1_700_000_180L, finished.startedAtEpochSeconds)
+        assertEquals(5_000L, finished.listenedMs)
     }
 
     private fun pendingListen(id: String) = PendingListen(

@@ -1,18 +1,35 @@
 package com.linxyi.lsmusic.ui
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.PinnableContainer
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.linxyi.lsmusic.R
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -237,4 +254,42 @@ internal fun Modifier.lazyListReorderHandle(
             if (reorderState.isDragging(itemKey)) reorderState.stopDragging()
         }
     }
+}
+
+/** Keep both non-touch input paths on the handle, separate from the track's play action. */
+@Composable
+internal fun Modifier.reorderActions(
+    enabled: Boolean,
+    index: Int,
+    count: Int,
+    onMove: (from: Int, to: Int) -> Unit,
+): Modifier {
+    if (!enabled || count < 2 || index !in 0 until count) return this
+    val up = stringResource(R.string.reorder_move_up)
+    val down = stringResource(R.string.reorder_move_down)
+    var focused by remember { mutableStateOf(false) }
+    fun move(delta: Int): Boolean {
+        val target = index + delta
+        if (target !in 0 until count) return false
+        onMove(index, target)
+        return true
+    }
+    return this
+        .semantics {
+            customActions = buildList {
+                if (index > 0) add(CustomAccessibilityAction(up) { move(-1) })
+                if (index < count - 1) add(CustomAccessibilityAction(down) { move(1) })
+            }
+        }
+        .onPreviewKeyEvent { event ->
+            if (!event.isAltPressed || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when (event.key) {
+                Key.DirectionUp -> move(-1)
+                Key.DirectionDown -> move(1)
+                else -> false
+            }
+        }
+        .onFocusChanged { focused = it.isFocused }
+        .focusable()
+        .then(if (focused) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.small) else Modifier)
 }

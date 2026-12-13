@@ -1,0 +1,4 @@
+<resources>
+    <string name="permission_open_app_settings">Open app settings</string>
+    <string name="permission_settings_unavailable">Allow local network access in the app permissions in Settings.</string>
+</resources>

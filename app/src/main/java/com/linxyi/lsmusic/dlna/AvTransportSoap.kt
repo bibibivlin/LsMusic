@@ -55,7 +55,7 @@ internal object AvTransportSoap {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     ).find(response)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let(::decodeXmlText)
 
-    private fun decodeXmlText(value: String): String {
+    internal fun decodeXmlText(value: String): String {
         if (value.startsWith("<![CDATA[") && value.endsWith("]]>")) {
             return value.substring(9, value.length - 3)
         }

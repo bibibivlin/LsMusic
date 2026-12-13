@@ -6,8 +6,8 @@ import com.linxyi.lsmusic.listenbrainz.PendingListenRepository
 import com.linxyi.lsmusic.listenbrainz.shouldSubmitListen
 import com.linxyi.lsmusic.ui.AppPreferences
 
-/** Finalize against the old reporting rules before applying imported settings. */
-internal fun finishPlaybackForImport(
+/** Finalize once using the settings in effect when playback stopped. */
+internal fun finishEligibleListen(
     tracker: ListenBrainzPlaybackTracker,
     preferences: AppPreferences,
     stoppedAtElapsedMs: Long,
@@ -25,15 +25,26 @@ internal fun finishPlaybackForImport(
     return PendingListen.fromReport(report, queuedAtEpochSeconds)
 }
 
-/** A pending record cannot carry its previous token, so do not associate it with a new account. */
-internal fun tokenChangeNeedsPlaybackStopped(
+internal enum class TokenChangeDecision { ALLOW, RESOLVE_LISTENS, CONFIRM_ACCOUNT }
+
+/** Pending records intentionally contain no credential. Never silently reassign them on token replacement. */
+internal fun decideTokenChange(
     currentToken: String,
-    importedToken: String?,
+    candidate: String?,
     reportingEnabled: Boolean,
     playbackOrSessionActive: Boolean,
     hasUnpersistedListens: Boolean,
-): Boolean = !importedToken.isNullOrBlank() && importedToken != currentToken &&
-    ((reportingEnabled && currentToken.isNotBlank() && playbackOrSessionActive) || hasUnpersistedListens)
+    hasPendingListens: Boolean,
+    manual: Boolean,
+): TokenChangeDecision = when {
+    candidate.isNullOrBlank() || candidate == currentToken -> TokenChangeDecision.ALLOW
+    hasUnpersistedListens -> TokenChangeDecision.RESOLVE_LISTENS
+    reportingEnabled && currentToken.isNotBlank() && playbackOrSessionActive -> TokenChangeDecision.RESOLVE_LISTENS
+    !hasPendingListens -> TokenChangeDecision.ALLOW
+    // A token-free restore or a cleared credential must still let the user recover their own listens.
+    manual && currentToken.isBlank() -> TokenChangeDecision.CONFIRM_ACCOUNT
+    else -> TokenChangeDecision.RESOLVE_LISTENS
+}
 
 internal fun AppBackupData.withPreservedListens(preserved: List<PendingListen>): AppBackupData {
     if (preserved.isEmpty()) return this

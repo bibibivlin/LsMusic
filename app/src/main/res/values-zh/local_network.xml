@@ -1,0 +1,4 @@
+<resources>
+    <string name="permission_open_app_settings">打开应用设置</string>
+    <string name="permission_settings_unavailable">请在系统设置的应用权限中允许访问局域网。</string>
+</resources>

@@ -187,7 +187,10 @@ internal fun SettingsScreen(
                             Icon(Icons.Rounded.Refresh, null)
                         }
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.scan_local_network))
+                        Text(stringResource(
+                            if (state.canRefreshDirectory) R.string.scan_and_refresh_directory
+                            else R.string.scan_local_network,
+                        ))
                     }
                 }
             }
@@ -574,7 +577,7 @@ private fun PresetPalette.displayName(): String = stringResource(
 )
 
 @Composable
-private fun LyricsProviderOrderSetting(
+internal fun LyricsProviderOrderSetting(
     order: List<LyricsProviderId>,
     enabled: Boolean,
     onOrderChange: (List<LyricsProviderId>) -> Unit,
@@ -601,7 +604,7 @@ private fun LyricsProviderOrderSetting(
         verticalArrangement = Arrangement.spacedBy(LyricsProviderItemSpacing),
         userScrollEnabled = false,
     ) {
-        itemsIndexed(displayedOrder, key = { _, provider -> provider.name }) { _, provider ->
+        itemsIndexed(displayedOrder, key = { _, provider -> provider.name }) { index, provider ->
             val itemKey = provider.name
             val dragged = reorderState.isDragging(itemKey)
             val pinnableContainer = LocalPinnableContainer.current
@@ -633,7 +636,7 @@ private fun LyricsProviderOrderSetting(
                         Icons.Rounded.DragHandle,
                         stringResource(R.string.reorder_lyrics_provider, provider.displayName()),
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .lazyListReorderHandle(
                                 enabled = enabled,
                                 itemKey = itemKey,
@@ -642,6 +645,11 @@ private fun LyricsProviderOrderSetting(
                                 onDragEnd = commitOrder,
                                 onDragCancel = commitOrder,
                             )
+                            .reorderActions(
+                                enabled = enabled && reorderState.draggedItemKey == null,
+                                index = index,
+                                count = displayedOrder.size,
+                            ) { from, to -> onOrderChange(moveListItem(displayedOrder, from, to)) }
                             .padding(8.dp),
                         tint = if (enabled) {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -752,7 +760,7 @@ private fun DynamicColorSettingCard(
 }
 
 
-private val LyricsProviderItemHeight = 52.dp
+private val LyricsProviderItemHeight = 60.dp
 
 private val LyricsProviderItemSpacing = 8.dp
 

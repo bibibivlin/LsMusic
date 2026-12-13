@@ -335,6 +335,7 @@ class MiniPlayerTransitionUiTest {
         val tracks = List(trackCount) { index ->
             MediaEntry(
                 id = "track-${index + 1}",
+                resourceUri = "https://server.invalid/track-${index + 1}.flac",
                 parentId = "album",
                 title = "Track ${index + 1}",
                 creator = "Artist",

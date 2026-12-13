@@ -4,6 +4,7 @@ import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.listenbrainz.ListenBrainzClient
 import com.linxyi.lsmusic.listenbrainz.PendingListen
 import com.linxyi.lsmusic.listenbrainz.PendingListenRepository
+import com.linxyi.lsmusic.listenbrainz.PendingListenStorage
 import com.linxyi.lsmusic.listenbrainz.buildClearNowPlayingPayload
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -90,6 +92,44 @@ class ExitReportingTest {
         val payload = JSONObject(request.body.toString("UTF-8")).getJSONArray("payload").getJSONObject(0)
         assertEquals(record.startedAtEpochSeconds, payload.getLong("listened_at"))
         assertEquals(180L, payload.getJSONObject("track_metadata").getJSONObject("additional_info").getLong("duration_played"))
+    }
+
+    @Test
+    fun retryThousandListensWritesOneAttemptAndOneDeletionPerRecord() = runBlocking {
+        val rows = (1..1_000).associate { it.toString() to record.copy(id = it.toString()) }.toMutableMap()
+        var writes = 0
+        val store = object : PendingListenStorage {
+            override fun load() = rows.values.toList()
+            override fun save(records: List<PendingListen>) = error("Unexpected snapshot rewrite")
+            override fun saveRecord(id: String, record: PendingListen?) {
+                writes++
+                if (record == null) rows.remove(id) else rows[id] = record
+            }
+        }
+        val repository = PendingListenRepository(store) { true }
+        val client = ListenBrainzClient { url -> FakeConnection(url) { 200 } }
+        val result = repository.upload(UUID.randomUUID().toString(), client = client)
+        assertEquals(1_000, result.uploadedCount)
+        assertEquals(2_000, writes)
+        assertTrue(rows.isEmpty())
+    }
+
+    @Test
+    fun failedRowWriteNeverPublishesOrSubmitsAnUncommittedChange() = runBlocking {
+        val store = object : PendingListenStorage {
+            override fun load() = listOf(record)
+            override fun save(records: List<PendingListen>) = error("Unexpected snapshot rewrite")
+            override fun saveRecord(id: String, record: PendingListen?) = throw IOException("No space")
+        }
+        val repository = PendingListenRepository(store) { true }
+        val requests = AtomicInteger()
+        val client = ListenBrainzClient { url -> FakeConnection(url) { requests.incrementAndGet(); 200 } }
+        val result = repository.upload(UUID.randomUUID().toString(), client = client)
+        assertEquals(0, result.uploadedCount)
+        assertEquals(0, requests.get())
+        assertEquals(listOf(record), repository.records.value)
+        assertTrue(runCatching { repository.remove(record.id) }.isFailure)
+        assertEquals(listOf(record), repository.records.value)
     }
 
     @Test

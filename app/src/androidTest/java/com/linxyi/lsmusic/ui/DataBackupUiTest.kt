@@ -55,6 +55,53 @@ class DataBackupUiTest {
         compose.runOnIdle { assertEquals(true, imported) }
     }
 
+    @Test fun changingImportAccountRequiresFreshConsentForPendingListens() {
+        val preview = DataBackupUiState(
+            phase = DataBackupPhase.PREVIEW,
+            containsSecrets = true,
+            containsListenBrainzToken = true,
+            hasLocalListenBrainzToken = true,
+            pendingListenCount = 2,
+        )
+        var imported: Boolean? = null
+        compose.setContent {
+            LsMusicTheme(dynamicColor = false) {
+                DataBackupDialogs(preview, false, {}, {}, { imported = it }, {})
+            }
+        }
+        val replace = compose.onNodeWithText(context.getString(R.string.backup_replace))
+        val account = compose.onNodeWithTag("backup-confirm-account")
+        replace.assertIsNotEnabled()
+        account.performScrollTo().assertIsOff().performClick()
+        replace.assertIsEnabled()
+        compose.onNodeWithTag("backup-include-secrets").performScrollTo().performClick()
+        replace.assertIsNotEnabled()
+        account.performScrollTo().assertIsOff().performClick()
+        replace.performClick()
+        compose.runOnIdle { assertEquals(true, imported) }
+    }
+
+    @Test fun pendingListensWithoutSavedCredentialsCanBeDeclinedBeforeSaving() {
+        val validation = ListenBrainzTokenValidationUiState(
+            status = ListenBrainzTokenValidationStatus.VALID,
+            confirmPendingListens = true,
+        )
+        var confirmed: Boolean? = null
+        compose.setContent {
+            LsMusicTheme(dynamicColor = false) {
+                PendingListensAccountDialog(validation) { request, accepted ->
+                    assertSame(validation, request)
+                    confirmed = accepted
+                }
+            }
+        }
+        compose.runOnIdle { assertNull(confirmed) }
+        compose.onNodeWithText(context.getString(R.string.cancel)).performClick()
+        compose.runOnIdle { assertEquals(false, confirmed) }
+        compose.onNodeWithText(context.getString(R.string.listenbrainz_confirm_account_action)).performClick()
+        compose.runOnIdle { assertEquals(true, confirmed) }
+    }
+
     @Test fun backupWithoutSecretsHasNoTokenImportOption() {
         var imported: Boolean? = null
         compose.setContent {

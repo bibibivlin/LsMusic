@@ -27,13 +27,14 @@ import com.linxyi.lsmusic.artwork.AlbumArtworkRepository
 import com.linxyi.lsmusic.backup.AppBackupCodec
 import com.linxyi.lsmusic.backup.AppBackupData
 import com.linxyi.lsmusic.backup.AppBackupStorage
-import com.linxyi.lsmusic.backup.AppSessionStore
+import com.linxyi.lsmusic.LsMusicApplication
 import com.linxyi.lsmusic.backup.BackupSession
 import com.linxyi.lsmusic.backup.BackupTokenValidation
 import com.linxyi.lsmusic.backup.validateBackupToken
 import com.linxyi.lsmusic.backup.nonEmptyBackupSecrets
-import com.linxyi.lsmusic.backup.finishPlaybackForImport
-import com.linxyi.lsmusic.backup.tokenChangeNeedsPlaybackStopped as requiresStoppedPlaybackForTokenChange
+import com.linxyi.lsmusic.backup.finishEligibleListen
+import com.linxyi.lsmusic.backup.TokenChangeDecision
+import com.linxyi.lsmusic.backup.decideTokenChange
 import com.linxyi.lsmusic.backup.persistAndIncludeCurrentListens
 import com.linxyi.lsmusic.backup.UnsupportedBackupVersion
 import com.linxyi.lsmusic.R
@@ -111,6 +112,7 @@ data class ListenBrainzTokenValidationUiState(
     val status: ListenBrainzTokenValidationStatus = ListenBrainzTokenValidationStatus.IDLE,
     val message: UiText? = null,
     val checkedToken: String? = null,
+    val confirmPendingListens: Boolean = false,
 )
 
 private fun ListenBrainzValidationFailure.toUiText(previousTokenKept: Boolean): UiText {
@@ -213,7 +215,9 @@ data class LsMusicUiState(
     val currentQueueIndex: Int = -1,
     val playbackOrder: PlaybackOrder = PlaybackOrder(),
     val playbackGeneration: Long = 0L,
+    // Controls reflect the requested state even while waiting for the renderer or buffering.
     val playbackState: RemotePlaybackState = RemotePlaybackState.STOPPED,
+    val awaitingPlayback: Boolean = false,
     val positionMs: Long = 0L,
     val seekGeneration: Long = 0L,
     val durationMs: Long = 0L,
@@ -245,6 +249,14 @@ data class LsMusicUiState(
     val dataBackup: DataBackupUiState = DataBackupUiState(),
     val dataImportGeneration: Long = 0L,
 ) {
+    internal val observedPlaybackState: RemotePlaybackState
+        get() = if (playbackState == RemotePlaybackState.PLAYING && awaitingPlayback) {
+            RemotePlaybackState.PAUSED
+        } else playbackState
+
+    internal val isOutputPlaying: Boolean
+        get() = observedPlaybackState == RemotePlaybackState.PLAYING
+
     val gallerySize: GallerySize
         get() = preferences.gallerySizeForScreen(galleryScreenKey)
 
@@ -286,8 +298,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     private val albumThumbnailRequests = Semaphore(2)
     private val listenBrainzPlaybackTracker = ListenBrainzPlaybackTracker()
     private val pendingListenRepository = PendingListenRepository.get(application)
-    private val sessionStore = AppSessionStore(application)
-    private val savedSession = sessionStore.load()
+    private val sessionStore = (application as LsMusicApplication).sessions
+    private val savedSession = sessionStore.current
     private val backupStorage = AppBackupStorage(application, preferenceStore, pendingListenRepository, sessionStore)
     private var importCandidate: AppBackupData? = null
     private var restoringData = false
@@ -337,10 +349,13 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val queueAddedEvents = _queueAddedEvents.asSharedFlow()
+    private val localOwnerId = UUID.randomUUID().toString()
     private val controllerFuture = MediaController.Builder(
         application,
         SessionToken(application, ComponentName(application, LocalPlaybackService::class.java)),
-    ).buildAsync()
+    ).setConnectionHints(Bundle().apply {
+        putString(LocalPlaybackService.EXTRA_OWNER, localOwnerId)
+    }).buildAsync()
     private var localController: MediaController? = null
     private var pendingLocalPlayback: String? = null
     private var localPlaybackReadyQueueId: String? = null
@@ -397,6 +412,14 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     private val remoteMediaCommandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == LocalPlaybackService.ACTION_QUEUE_SKIP) {
+                if (exiting || restoringData || intent.getStringExtra(LocalPlaybackService.EXTRA_OWNER) != localOwnerId) return
+                val forward = intent.getBooleanExtra(LocalPlaybackService.EXTRA_NEXT, false)
+                if (_uiState.value.canSkipLocally(intent.getStringExtra(LocalPlaybackService.EXTRA_QUEUE_ID), forward)) {
+                    if (forward) next() else previous()
+                }
+                return
+            }
             if (intent.action == LocalPlaybackService.ACTION_SLEEP_BOUNDARY) {
                 val timer = _uiState.value.sleepTimer
                 if (timer.token != intent.getStringExtra(LocalPlaybackService.EXTRA_TIMER_TOKEN)) return
@@ -420,6 +443,9 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         override fun onIsPlayingChanged(isPlaying: Boolean) = updateLocalPlaybackState()
 
         override fun onPlaybackStateChanged(playbackState: Int) = updateLocalPlaybackState()
+
+        // Pausing during buffering changes neither isPlaying nor playbackState.
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = updateLocalPlaybackState()
 
         override fun onPositionDiscontinuity(
             oldPosition: Player.PositionInfo,
@@ -488,6 +514,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             remoteMediaCommandReceiver,
             IntentFilter(RemotePlaybackService.ACTION_REMOTE_CONTROL).apply {
                 addAction(LocalPlaybackService.ACTION_SLEEP_BOUNDARY)
+                addAction(LocalPlaybackService.ACTION_QUEUE_SKIP)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -669,6 +696,15 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 }
         }
 
+        // Drag, shuffle and repeat changes need not change Media3's timeline.
+        viewModelScope.launch {
+            uiState.map { state ->
+                state.backupSession().takeIf { state.selectedRendererId == LOCAL_RENDERER_ID && state.currentQueueItem != null }
+            }.distinctUntilChanged().collect { queue ->
+                if (queue != null) localController?.let(::publishLocalQueueControls)
+            }
+        }
+
         remoteSessionJob = viewModelScope.launch {
             uiState.map { state ->
                 val track = state.currentTrack
@@ -724,7 +760,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 ListenBrainzStateSnapshot(
                     track = state.currentTrack,
                     playbackGeneration = state.playbackGeneration,
-                    playbackState = state.playbackState,
+                    playbackState = state.observedPlaybackState,
                     positionMs = state.positionMs,
                     durationMs = state.durationMs,
                     preferences = state.preferences,
@@ -771,7 +807,14 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     fun inspectDataImport(uri: Uri) {
         if (exiting || restoringData || _uiState.value.dataBackup.isBusy) return
         importCandidate = null
-        _uiState.update { it.copy(dataBackup = DataBackupUiState(phase = DataBackupPhase.READING)) }
+        // Keep the destination credential fixed while the user reviews the import.
+        listenBrainzTokenValidationJob?.cancel()
+        _uiState.update {
+            it.copy(
+                listenBrainzTokenValidation = ListenBrainzTokenValidationUiState(),
+                dataBackup = DataBackupUiState(phase = DataBackupPhase.READING),
+            )
+        }
         viewModelScope.launch {
             try {
                 val data = withContext(Dispatchers.IO) {
@@ -785,6 +828,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     queueCount = data.session.queue.size,
                     pendingListenCount = data.pendingListens.size,
                     containsSecrets = nonEmptyBackupSecrets(data.secrets).isNotEmpty(),
+                    containsListenBrainzToken = preferenceStore.tokenFromBackup(data.secrets).isNotBlank(),
+                    hasLocalListenBrainzToken = it.preferences.listenBrainzToken.isNotBlank(),
                 )) }
             } catch (error: CancellationException) {
                 throw error
@@ -808,7 +853,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(dataBackup = it.dataBackup.copy(phase = DataBackupPhase.IMPORTING, message = null)) }
         viewModelScope.launch {
             val token = preferenceStore.tokenFromBackup(data.secrets).takeIf { includeSecrets }
-            if (tokenChangeNeedsPlaybackStopped(token)) {
+            if (tokenChangeDecision(token, manual = false) != TokenChangeDecision.ALLOW) {
                 showImportTokenPlaybackWarning()
                 return@launch
             }
@@ -823,7 +868,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 )) }
                 return@launch
             }
-            if (tokenChangeNeedsPlaybackStopped(token)) {
+            if (tokenChangeDecision(token, manual = false) != TokenChangeDecision.ALLOW) {
                 showImportTokenPlaybackWarning()
                 return@launch
             }
@@ -838,7 +883,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 pendingListenUploadJob?.cancelAndJoin()
                 listenTrackingJob?.cancelAndJoin()
                 // An interrupted persistence attempt can finish while the jobs are being cancelled.
-                if (tokenChangeNeedsPlaybackStopped(token)) {
+                if (tokenChangeDecision(token, manual = false) != TokenChangeDecision.ALLOW) {
                     showImportTokenPlaybackWarning()
                     return@launch
                 }
@@ -869,7 +914,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 cancelAlbumArtworkResolution()
                 browseJob?.cancel()
                 libraryBrowseStore.clear()
-                finishPlaybackForImport(
+                finishEligibleListen(
                     tracker = listenBrainzPlaybackTracker,
                     preferences = before.preferences,
                     stoppedAtElapsedMs = stoppedAtElapsedMs,
@@ -899,16 +944,19 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun tokenChangeNeedsPlaybackStopped(importedToken: String?): Boolean {
+    private fun tokenChangeDecision(candidate: String?, manual: Boolean): TokenChangeDecision {
         val state = _uiState.value
-        return requiresStoppedPlaybackForTokenChange(
+        val savingStoppedPlayback = pendingListenRepository.stoppedPlaybackWriter.isWriting
+        if (!manual && savingStoppedPlayback) return TokenChangeDecision.RESOLVE_LISTENS
+        return decideTokenChange(
             currentToken = state.preferences.listenBrainzToken,
-            importedToken = importedToken,
+            candidate = candidate,
             reportingEnabled = state.preferences.listenBrainzEnabled,
             playbackOrSessionActive = state.playbackState != RemotePlaybackState.STOPPED ||
                 listenBrainzPlaybackTracker.hasActiveSession,
-            hasUnpersistedListens = unpersistedListens.isNotEmpty() ||
-                pendingListenRepository.records.value.any { it.id in pendingImportListenIds },
+            hasUnpersistedListens = savingStoppedPlayback || unpersistedListens.isNotEmpty(),
+            hasPendingListens = pendingListenRepository.records.value.isNotEmpty(),
+            manual = manual,
         )
     }
 
@@ -997,10 +1045,17 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    internal fun syncLocalNetworkAccess(): Boolean = dlna.syncLocalNetworkAccess()
+
     fun refreshDevices() {
         if (exiting || restoringData) return
         dlna.refresh()
-        retryCurrentBrowse()
+        val state = _uiState.value
+        if (state.canRefreshDirectory && browseJob?.isActive != true) {
+            browse(requireNotNull(state.browsePageKey), keepVisible = true, manualRefresh = true)
+        } else if (state.browseLoadStatus != BrowseLoadStatus.LOADED) {
+            retryCurrentBrowse()
+        }
     }
 
     fun selectServer(id: String) {
@@ -1387,6 +1442,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     playbackOrder = selection.order,
                     playbackGeneration = it.playbackGeneration + 1L,
                     playbackState = RemotePlaybackState.PLAYING,
+                    awaitingPlayback = state.selectedRendererId != LOCAL_RENDERER_ID || localController?.isPlaying != true,
                     positionMs = 0L,
                     bufferedPositionMs = 0L,
                 )
@@ -1447,6 +1503,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                 playbackOrder = (playbackOrder ?: it.playbackOrder).markPlayed(item.queueId),
                 playbackGeneration = it.playbackGeneration + 1L,
                 playbackState = RemotePlaybackState.PLAYING,
+                awaitingPlayback = true,
                 positionMs = 0L,
                 durationMs = parseTimeMs(track.duration),
                 bufferedPositionMs = 0L,
@@ -1996,7 +2053,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     fun setListenBrainzEnabled(enabled: Boolean) {
         if (exiting || restoringData) return
-        if (!enabled) cancelNowPlayingRequest()
+        if (!enabled) {
+            listenBrainzPlaybackTracker.discardSession()
+            cancelNowPlayingRequest()
+        }
         updatePreferences { it.copy(listenBrainzEnabled = enabled) }
         if (enabled && pendingListenRepository.records.value.isNotEmpty()) {
             ListenBrainzUploadScheduler.schedule(getApplication())
@@ -2008,10 +2068,11 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun validateAndSaveListenBrainzToken(token: String) {
-        if (exiting || restoringData) return
+        if (exiting || restoringData || _uiState.value.dataBackup.phase != DataBackupPhase.IDLE) return
         listenBrainzTokenValidationJob?.cancel()
         val normalized = token.trim()
         if (normalized.isEmpty()) {
+            listenBrainzPlaybackTracker.discardSession()
             updatePreferences { it.copy(listenBrainzToken = "") }
             cancelNowPlayingRequest()
             pendingListenUploadJob?.cancel()
@@ -2036,28 +2097,16 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             runCatching { listenBrainzClient.validateToken(normalized) }
                 .onSuccess { result ->
                     if (result.valid) {
-                        cancelNowPlayingRequest()
-                        pendingListenUploadJob?.cancel()
-                        ListenBrainzUploadScheduler.cancel(getApplication())
-                        updatePreferences { it.copy(listenBrainzToken = normalized) }
-                        if (
-                            _uiState.value.preferences.listenBrainzEnabled &&
-                            pendingListenRepository.records.value.isNotEmpty()
-                        ) {
-                            ListenBrainzUploadScheduler.schedule(getApplication())
-                            startPendingListenUpload(showFeedback = false)
-                        }
-                        _uiState.update {
-                            it.copy(
-                                listenBrainzTokenValidation = ListenBrainzTokenValidationUiState(
-                                    status = ListenBrainzTokenValidationStatus.VALID,
-                                    message = result.userName?.let { userName ->
-                                        UiText.Resource(R.string.listenbrainz_validation_success_account, listOf(userName))
-                                    } ?: UiText.Resource(R.string.listenbrainz_validation_success),
-                                    checkedToken = normalized,
-                                ),
-                            )
-                        }
+                        val message = result.userName?.let { userName ->
+                            UiText.Resource(R.string.listenbrainz_validation_success_account, listOf(userName))
+                        } ?: UiText.Resource(R.string.listenbrainz_validation_success)
+                        saveValidatedToken(
+                            ListenBrainzTokenValidationUiState(
+                                status = ListenBrainzTokenValidationStatus.VALID,
+                                message = message,
+                                checkedToken = normalized,
+                            ),
+                        )
                     } else {
                         _uiState.update {
                             it.copy(
@@ -2086,6 +2135,46 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
         }
+    }
+
+    fun resolvePendingListensAccount(validation: ListenBrainzTokenValidationUiState, confirmed: Boolean) {
+        if (!validation.confirmPendingListens || _uiState.value.listenBrainzTokenValidation !== validation) return
+        if (confirmed) {
+            saveValidatedToken(validation)
+        } else {
+            _uiState.update { it.copy(listenBrainzTokenValidation = ListenBrainzTokenValidationUiState()) }
+        }
+    }
+
+    private fun saveValidatedToken(validation: ListenBrainzTokenValidationUiState) {
+        if (exiting || restoringData || _uiState.value.dataBackup.phase == DataBackupPhase.PREVIEW) return
+        val token = requireNotNull(validation.checkedToken)
+        // Recheck after validation and confirmation. A listen may have finished while waiting.
+        val decision = tokenChangeDecision(token, manual = true)
+        if (decision == TokenChangeDecision.RESOLVE_LISTENS) {
+            _uiState.update {
+                it.copy(listenBrainzTokenValidation = ListenBrainzTokenValidationUiState(
+                    status = ListenBrainzTokenValidationStatus.ERROR,
+                    message = UiText.Resource(R.string.listenbrainz_change_account_blocked),
+                    checkedToken = token,
+                ))
+            }
+            return
+        }
+        if (decision == TokenChangeDecision.CONFIRM_ACCOUNT && !validation.confirmPendingListens) {
+            // After clearing a token or restoring a token-free backup, ownership cannot be inferred.
+            _uiState.update { it.copy(listenBrainzTokenValidation = validation.copy(confirmPendingListens = true)) }
+            return
+        }
+        cancelNowPlayingRequest()
+        pendingListenUploadJob?.cancel()
+        ListenBrainzUploadScheduler.cancel(getApplication())
+        updatePreferences { it.copy(listenBrainzToken = token) }
+        if (_uiState.value.preferences.listenBrainzEnabled && pendingListenRepository.records.value.isNotEmpty()) {
+            ListenBrainzUploadScheduler.schedule(getApplication())
+            startPendingListenUpload(showFeedback = false)
+        }
+        _uiState.update { it.copy(listenBrainzTokenValidation = validation.copy(confirmPendingListens = false)) }
     }
 
     fun setListenBrainzMinimumSeconds(seconds: Int) = updatePreferences {
@@ -2245,7 +2334,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun browse(key: BrowsePageKey, keepVisible: Boolean = false) {
+    private fun browse(key: BrowsePageKey, keepVisible: Boolean = false, manualRefresh: Boolean = false) {
         browseJob?.cancel()
         browseNeedsConnection = false
         val generation = libraryBrowseStore.beginRequest(key)
@@ -2267,6 +2356,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             } catch (failure: DlnaRequestException) {
                 if (!libraryBrowseStore.isLatestRequest(key, generation) || _uiState.value.browsePageKey != key) return@launch
                 browseNeedsConnection = failure.connectionLost
+                if (manualRefresh) showError(failure.error)
                 if (!keepVisible) {
                     _uiState.update {
                         it.copy(
@@ -2438,7 +2528,10 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val isCurrent = beginPlaybackCommand()
         pendingRemoteCommand = isCurrent
         _uiState.update {
-            it.copy(playbackState = if (play) RemotePlaybackState.PLAYING else RemotePlaybackState.PAUSED)
+            it.copy(
+                playbackState = if (play) RemotePlaybackState.PLAYING else RemotePlaybackState.PAUSED,
+                awaitingPlayback = play,
+            )
         }
         val complete: () -> Unit = {
             viewModelScope.launch { if (isCurrent()) pendingRemoteCommand = null }
@@ -2517,6 +2610,20 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun publishLocalQueueControls(controller: MediaController) {
+        val state = _uiState.value
+        val queueId = state.currentQueueItem?.queueId ?: return
+        if (exiting || restoringData || state.selectedRendererId != LOCAL_RENDERER_ID ||
+            controller.currentMediaItem?.mediaId != queueId
+        ) return
+        val args = Bundle().apply {
+            putString(LocalPlaybackService.EXTRA_QUEUE_ID, queueId)
+            putBoolean(LocalPlaybackService.EXTRA_PREVIOUS, state.canSkipLocally(queueId, forward = false))
+            putBoolean(LocalPlaybackService.EXTRA_NEXT, state.canSkipLocally(queueId, forward = true))
+        }
+        controller.sendCustomCommand(SessionCommand(LocalPlaybackService.COMMAND_QUEUE_CONTROLS, Bundle.EMPTY), args)
+    }
+
     private fun playLocally(controller: MediaController, queue: List<QueueItem>, index: Int) {
         if (exiting || restoringData) return
         pendingLocalPlayback = null
@@ -2530,6 +2637,8 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         controller.shuffleModeEnabled = false
         controller.prepare()
         controller.play()
+        // The queue may already have been observed while the controller was connecting.
+        publishLocalQueueControls(controller)
         _uiState.value.sleepTimer.takeIf { it.phase == SleepTimerPhase.FINISHING_TRACK }?.let(::setLocalSleepBoundary)
     }
 
@@ -2541,6 +2650,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             .setMediaId(queueId)
             .setMediaMetadata(
                 MediaMetadata.Builder()
+                    .setExtras(Bundle().apply { putString(LocalPlaybackService.EXTRA_OWNER, localOwnerId) })
                     .setTitle(track.title)
                     .setArtist(track.creator)
                     .setAlbumTitle(track.album)
@@ -2560,16 +2670,15 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             controller.isPlaying &&
             controller.currentMediaItem?.mediaId == _uiState.value.currentQueueItem?.queueId
         ) {
+            // A command sent immediately after setMediaItems may precede service-side preparation.
+            if (localPlaybackReadyQueueId != controller.currentMediaItem?.mediaId) publishLocalQueueControls(controller)
             localPlaybackReadyQueueId = controller.currentMediaItem?.mediaId
         }
         _uiState.update {
-            it.copy(
-                playbackState = when {
-                    controller.isPlaying -> RemotePlaybackState.PLAYING
-                    controller.playbackState == Player.STATE_IDLE ||
-                        controller.playbackState == Player.STATE_ENDED -> RemotePlaybackState.STOPPED
-                    else -> RemotePlaybackState.PAUSED
-                },
+            it.withLocalPlayback(
+                stopped = controller.playbackState == Player.STATE_IDLE || controller.playbackState == Player.STATE_ENDED,
+                playWhenReady = controller.playWhenReady,
+                isPlaying = controller.isPlaying,
             )
         }
         refreshLocalProgress(controller)
@@ -2593,6 +2702,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             if (exiting || restoringData || playbackCommandIdentity() != requestedIdentity) return@launch
             if (sample == null) {
                 remotePlaybackMonitor.connectionInterrupted()
+                _uiState.update { it.withoutPlaybackConfirmation() }
                 return@launch
             }
             val current = _uiState.value
@@ -2623,12 +2733,17 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
                         } else {
                             RemotePlaybackState.PAUSED
                         },
+                        awaitingPlayback = false,
                         positionMs = positionMs ?: it.positionMs,
                         durationMs = readingDurationMs.takeIf { value -> value > 0L } ?: it.durationMs,
                     )
                 }
-                RemotePlaybackObservation.NONE -> if (sample.transportState.isBlank() && positionMs != null) {
-                    _uiState.update { it.copy(positionMs = positionMs, durationMs = durationMs) }
+                RemotePlaybackObservation.NONE -> _uiState.update {
+                    // Some renderers implement GetPositionInfo but not GetTransportInfo.
+                    it.withoutPlaybackConfirmation(
+                        positionOnly = positionMs.takeIf { sample.transportState.isBlank() },
+                        duration = durationMs,
+                    )
                 }
             }
         }
@@ -2660,25 +2775,15 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         exitPreferences = state.preferences
         exitRendererId = systemAudio.stop(sendRendererStop = false) ?: remoteRendererToStopOnExit(state)
-        val configured = exitPreferences.listenBrainzEnabled && exitPreferences.listenBrainzToken.isNotBlank()
         listenTrackingJob?.cancel()
         // Natural completion may already have persisted this listen just before exit cancelled
         // its foreground upload. Reuse that record instead of losing the short upload attempt.
         lastFinishedListen?.takeIf {
             it.track.id == state.currentTrack?.id && it.track.resourceUri == state.currentTrack?.resourceUri
         }?.let { exitRecordIds += it.id }
-        listenBrainzPlaybackTracker.finish(SystemClock.elapsedRealtime(), configured)?.let { report ->
-            if (shouldSubmitListen(
-                    listenedMs = report.listenedMs,
-                    durationMs = report.durationMs,
-                    minimumSeconds = exitPreferences.listenBrainzMinimumSeconds,
-                    minimumPercent = exitPreferences.listenBrainzMinimumPercent,
-                )
-            ) {
-                val record = PendingListen.fromReport(report, System.currentTimeMillis() / 1_000L)
-                unpersistedListens[record.id] = record
-            }
-        }
+        finishEligibleListen(
+            listenBrainzPlaybackTracker, exitPreferences, SystemClock.elapsedRealtime(), System.currentTimeMillis() / 1_000L,
+        )?.let { record -> unpersistedListens[record.id] = record }
         exitRecordIds.addAll(unpersistedListens.keys)
         nowPlayingJob?.cancel()
         cancelNowPlayingRequest()
@@ -2710,6 +2815,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 queue = emptyList(),
                 currentQueueIndex = -1,
+                playbackOrder = it.playbackOrder.resetForQueue(null),
                 playbackState = RemotePlaybackState.STOPPED,
                 positionMs = 0L,
                 bufferedPositionMs = 0L,
@@ -2784,7 +2890,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             current.preferences.listenBrainzToken == submission.token &&
             current.playbackGeneration == submission.playbackGeneration &&
             current.currentTrack?.id == submission.track.id &&
-            current.playbackState == RemotePlaybackState.PLAYING
+            current.isOutputPlaying
     }
 
     private fun cancelNowPlayingRequest() {
@@ -2800,7 +2906,23 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         MediaController.releaseFuture(controllerFuture)
     }
 
+    private fun finishLocalPlaybackOnClear() {
+        val state = _uiState.value
+        if (exiting || restoringData || state.usesSystemAudio || state.selectedRendererId != LOCAL_RENDERER_ID) return
+        val record = finishEligibleListen(
+            listenBrainzPlaybackTracker, state.preferences, SystemClock.elapsedRealtime(), System.currentTimeMillis() / 1_000L,
+        ) ?: return
+        // viewModelScope has already been cancelled. Do not retry lastFinishedListen, which may have uploaded.
+        val application = getApplication<Application>()
+        pendingListenRepository.stoppedPlaybackWriter.save(
+            record,
+            onSaved = { ListenBrainzUploadScheduler.schedule(application) },
+            onFailure = { Log.w(TAG, "Could not persist or schedule a listen after local playback stopped") },
+        )
+    }
+
     override fun onCleared() {
+        finishLocalPlaybackOnClear()
         systemAudio.stop()
         cancelSleepTimer()
         playbackCommandGeneration++

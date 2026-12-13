@@ -8,6 +8,7 @@ import com.linxyi.lsmusic.ui.AppPreferencesStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
@@ -15,13 +16,34 @@ import java.io.FileNotFoundException
 internal class AppSessionStore(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "playback-session.json"))
 
-    fun load(): BackupSession = try {
-        file.openRead().use { AppBackupCodec.decodeSession(JSONObject(it.bufferedReader().readText())) }
-    } catch (_: Exception) {
-        BackupSession()
+    @Volatile private var cached: BackupSession? = null
+
+    val current: BackupSession get() = checkNotNull(cached) { "Playback session has not loaded" }
+
+    @Synchronized
+    fun load(): BackupSession {
+        val session = try {
+            file.openRead().use {
+                val json = JSONObject(it.bufferedReader().readText())
+                // Older builds could clear the queue on exit without clearing shuffle history.
+                if (json.getJSONArray("queue").length() == 0 && json.getInt("currentQueueIndex") == -1 &&
+                    json.getJSONArray("shuffledQueueIds").length() > 0
+                ) json.put("shuffledQueueIds", JSONArray())
+                AppBackupCodec.decodeSession(json)
+            }
+        } catch (error: FileNotFoundException) {
+            if (file.hasStoredData()) throw error
+            BackupSession()
+        }
+        cached = session
+        return session
     }
 
-    fun save(session: BackupSession) = file.writeSafely(AppBackupCodec.encodeSession(session).toString())
+    @Synchronized
+    fun save(session: BackupSession) {
+        file.writeSafely(AppBackupCodec.encodeSession(session).toString())
+        cached = session
+    }
 }
 
 internal class AppBackupStorage(
@@ -74,9 +96,7 @@ internal class AppBackupStorage(
             }
         }
 
-    fun needsRecovery(): Boolean = journal(context).let {
-        it.baseFile.exists() || File("${it.baseFile.path}.bak").exists()
-    }
+    fun needsRecovery(): Boolean = journal(context).hasStoredData()
 
     suspend fun recoverInProcess(): AppBackupData = withContext(NonCancellable + Dispatchers.IO) {
         pending.withBackupLock { _, replaceRecords ->
@@ -98,17 +118,20 @@ internal class AppBackupStorage(
             val file = journal(context)
             val previous = try {
                 file.openRead().use(AppBackupCodec::read)
-            } catch (_: FileNotFoundException) {
-                file.delete()
+            } catch (error: FileNotFoundException) {
+                if (file.hasStoredData()) throw error
                 return
             }
             AppPreferencesStore(context).replaceFromBackup(previous.preferences, previous.secrets)
             PendingListenDiskStore(context).save(previous.pendingListens)
             AppSessionStore(context).save(previous.session)
             file.delete()
+            check(!file.hasStoredData()) { "Could not complete rollback" }
         }
     }
 }
+
+private fun AtomicFile.hasStoredData() = baseFile.exists() || File("${baseFile.path}.bak").exists()
 
 private fun AtomicFile.writeSafely(text: String) {
     val bytes = text.toByteArray(Charsets.UTF_8)

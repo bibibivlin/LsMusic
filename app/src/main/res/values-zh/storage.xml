@@ -1,0 +1,3 @@
+<resources>
+    <string name="storage_startup_failed">无法读取已保存的数据。为保护现有数据，播放、自动保存和上传已暂停。请检查设备的可用存储空间，然后重试。</string>
+</resources>

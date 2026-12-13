@@ -133,7 +133,7 @@ internal object AppBackupCodec {
         }
         val ids = queue.mapTo(mutableSetOf()) { it.queueId }
         require(ids.size == queue.size && ids.all { it.isNotBlank() })
-        require(queue.all { !it.track.isContainer })
+        require(queue.all { !it.track.isContainer && !it.track.resourceUri.isNullOrBlank() })
         val current = root.getInt("currentQueueIndex")
         require(current == -1 || current in queue.indices)
         val shuffled = root.getJSONArray("shuffledQueueIds").strings().toSet()

@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -148,6 +149,9 @@ internal fun DataBackupDialogs(
 ) {
     var includeExportSecrets by rememberSaveable(showExport) { mutableStateOf(false) }
     var includeImportSecrets by rememberSaveable(state.phase == DataBackupPhase.IDLE) { mutableStateOf(false) }
+    val useBackupToken = state.containsListenBrainzToken && includeImportSecrets
+    val needsAccountConfirmation = state.pendingListenCount > 0 && (useBackupToken || state.hasLocalListenBrainzToken)
+    var accountConfirmed by remember(state.phase, useBackupToken) { mutableStateOf(false) }
     val resources = LocalResources.current
     if (showExport) AlertDialog(
         onDismissRequest = onCloseExport,
@@ -156,7 +160,7 @@ internal fun DataBackupDialogs(
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(stringResource(R.string.backup_scope))
                 Spacer(Modifier.height(16.dp))
-                SecretsChoice(includeExportSecrets, { includeExportSecrets = it }, R.string.backup_include_token)
+                BackupChoice(includeExportSecrets, { includeExportSecrets = it }, R.string.backup_include_token)
                 Text(stringResource(R.string.backup_secret_warning), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         },
@@ -173,17 +177,30 @@ internal fun DataBackupDialogs(
                 Text(stringResource(R.string.backup_replace_warning))
                 Spacer(Modifier.height(12.dp))
                 if (state.containsSecrets) {
-                    SecretsChoice(includeImportSecrets, { includeImportSecrets = it }, R.string.backup_import_token)
+                    BackupChoice(includeImportSecrets, { includeImportSecrets = it }, R.string.backup_import_token)
                     Text(stringResource(R.string.backup_secret_warning), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 Text(stringResource(R.string.backup_keep_token), style = MaterialTheme.typography.bodySmall)
+                if (needsAccountConfirmation) {
+                    BackupChoice(
+                        checked = accountConfirmed,
+                        onChecked = { accountConfirmed = it },
+                        label = if (useBackupToken) R.string.backup_confirm_imported_account else R.string.backup_confirm_local_account,
+                        tag = "backup-confirm-account",
+                    )
+                }
                 state.message?.let {
                     Spacer(Modifier.height(12.dp))
                     Text(it.resolve(resources), color = MaterialTheme.colorScheme.error)
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onImport(state.containsSecrets && includeImportSecrets) }) { Text(stringResource(R.string.backup_replace)) } },
+        confirmButton = {
+            TextButton(
+                enabled = !needsAccountConfirmation || accountConfirmed,
+                onClick = { onImport(state.containsSecrets && includeImportSecrets) },
+            ) { Text(stringResource(R.string.backup_replace)) }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
     if (state.phase == DataBackupPhase.RECOVERY_REQUIRED) AlertDialog(
@@ -218,10 +235,15 @@ internal fun DataBackupDialogs(
 }
 
 @Composable
-private fun SecretsChoice(checked: Boolean, onChecked: (Boolean) -> Unit, label: Int) {
+private fun BackupChoice(
+    checked: Boolean,
+    onChecked: (Boolean) -> Unit,
+    label: Int,
+    tag: String = "backup-include-secrets",
+) {
     Row(
         Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onChecked)
-            .padding(vertical = 8.dp).testTag("backup-include-secrets"),
+            .padding(vertical = 8.dp).testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = checked, onCheckedChange = null)

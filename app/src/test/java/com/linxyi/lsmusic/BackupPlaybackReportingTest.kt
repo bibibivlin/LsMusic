@@ -2,9 +2,10 @@ package com.linxyi.lsmusic
 
 import com.linxyi.lsmusic.backup.AppBackupData
 import com.linxyi.lsmusic.backup.BackupSession
-import com.linxyi.lsmusic.backup.finishPlaybackForImport
+import com.linxyi.lsmusic.backup.finishEligibleListen
 import com.linxyi.lsmusic.backup.persistAndIncludeCurrentListens
-import com.linxyi.lsmusic.backup.tokenChangeNeedsPlaybackStopped
+import com.linxyi.lsmusic.backup.TokenChangeDecision
+import com.linxyi.lsmusic.backup.decideTokenChange
 import com.linxyi.lsmusic.backup.withPreservedListens
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.dlna.RemotePlaybackState
@@ -46,29 +47,29 @@ class BackupPlaybackReportingTest {
         val tracker = ListenBrainzPlaybackTracker()
         tracker.observe(RemotePlaybackState.PLAYING, 0)
         tracker.observe(RemotePlaybackState.PAUSED, 60_000)
-        val record = finishPlaybackForImport(tracker, preferences, 150_000, 1_700_000_150L)
+        val record = finishEligibleListen(tracker, preferences, 150_000, 1_700_000_150L)
         assertNotNull(record)
         assertEquals(60_000L, record!!.listenedMs)
         assertEquals(1_700_000_000L, record.startedAtEpochSeconds)
         assertEquals(1_700_000_150L, record.queuedAtEpochSeconds)
         assertFalse(tracker.hasActiveSession)
-        assertNull(finishPlaybackForImport(tracker, preferences, 160_000, 1_700_000_160L))
+        assertNull(finishEligibleListen(tracker, preferences, 160_000, 1_700_000_160L))
     }
 
     @Test fun importDoesNotCreateAListenBelowThresholdOrWhenReportingWasDisabled() {
         val short = ListenBrainzPlaybackTracker()
         short.observe(RemotePlaybackState.PLAYING, 0)
-        assertNull(finishPlaybackForImport(short, preferences, 59_000, 1_700_000_059L))
+        assertNull(finishEligibleListen(short, preferences, 59_000, 1_700_000_059L))
         val disabled = ListenBrainzPlaybackTracker()
         disabled.observe(RemotePlaybackState.PLAYING, 0)
-        assertNull(finishPlaybackForImport(disabled, preferences.copy(listenBrainzEnabled = false), 300_000, 1_700_000_300L))
+        assertNull(finishEligibleListen(disabled, preferences.copy(listenBrainzEnabled = false), 300_000, 1_700_000_300L))
     }
 
     @Test fun importUsesTheOriginalPercentageThresholdWhenDurationThresholdIsNotMet() {
         val tracker = ListenBrainzPlaybackTracker()
         tracker.observe(RemotePlaybackState.PLAYING, 0)
         val rules = preferences.copy(listenBrainzMinimumSeconds = 240, listenBrainzMinimumPercent = 30)
-        val record = finishPlaybackForImport(tracker, rules, 90_000, 1_700_000_090L)
+        val record = finishEligibleListen(tracker, rules, 90_000, 1_700_000_090L)
         assertNotNull(record)
         assertEquals(90_000L, record!!.listenedMs)
     }
@@ -76,13 +77,49 @@ class BackupPlaybackReportingTest {
     @Test fun importingADifferentTokenWaitsForActiveOrUnpersistedOldAccountRecords() {
         val otherToken = UUID.randomUUID().toString()
         fun mustWait(candidate: String?, reporting: Boolean, active: Boolean, unsaved: Boolean) =
-            tokenChangeNeedsPlaybackStopped(token, candidate, reporting, active, unsaved)
+            decideTokenChange(token, candidate, reporting, active, unsaved, hasPendingListens = false, manual = false) ==
+                TokenChangeDecision.RESOLVE_LISTENS
         assertTrue(mustWait(otherToken, reporting = true, active = true, unsaved = false))
         assertTrue(mustWait(otherToken, reporting = false, active = false, unsaved = true))
         assertFalse(mustWait(null, reporting = true, active = true, unsaved = true))
         assertFalse(mustWait(token, reporting = true, active = true, unsaved = true))
         assertFalse(mustWait(otherToken, reporting = true, active = false, unsaved = false))
         assertFalse(mustWait(otherToken, reporting = false, active = true, unsaved = false))
+    }
+
+    @Test fun changingAccountDoesNotReassignStoredListensEvenWithReportingOff() {
+        val other = UUID.randomUUID().toString()
+        for (manual in listOf(true, false)) {
+            fun decision(candidate: String?, pending: Boolean, active: Boolean = false) = decideTokenChange(
+                currentToken = token,
+                candidate = candidate,
+                reportingEnabled = active,
+                playbackOrSessionActive = active,
+                hasUnpersistedListens = false,
+                hasPendingListens = pending,
+                manual = manual,
+            )
+            assertEquals(TokenChangeDecision.RESOLVE_LISTENS, decision(other, pending = true))
+            assertEquals(TokenChangeDecision.RESOLVE_LISTENS, decision(other, pending = false, active = true))
+            assertEquals(TokenChangeDecision.ALLOW, decision(token, pending = true, active = true))
+            assertEquals(TokenChangeDecision.ALLOW, decision(null, pending = true))
+            assertEquals(TokenChangeDecision.ALLOW, decision(other, pending = false))
+        }
+    }
+
+    @Test fun tokenFreeRestoreRequiresExplicitAccountConfirmationBeforeRetry() {
+        fun decision(manual: Boolean, unsaved: Boolean = false) = decideTokenChange(
+            currentToken = "",
+            candidate = token,
+            reportingEnabled = true,
+            playbackOrSessionActive = false,
+            hasUnpersistedListens = unsaved,
+            hasPendingListens = true,
+            manual = manual,
+        )
+        assertEquals(TokenChangeDecision.CONFIRM_ACCOUNT, decision(manual = true))
+        assertEquals(TokenChangeDecision.RESOLVE_LISTENS, decision(manual = false))
+        assertEquals(TokenChangeDecision.RESOLVE_LISTENS, decision(manual = true, unsaved = true))
     }
 
     @Test fun importPreservesRecentlyFinishedRecordsWithoutDuplicatingTheirIds() {

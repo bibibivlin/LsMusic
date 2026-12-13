@@ -1,7 +1,6 @@
 package com.linxyi.lsmusic.listenbrainz
 
 import android.content.Context
-import android.util.AtomicFile
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.dlna.MediaEntryJsonCodec
 import com.linxyi.lsmusic.ui.AppPreferencesStore
@@ -18,9 +17,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.io.FileNotFoundException
-import java.io.IOException
 import java.util.UUID
 
 data class PendingListen(
@@ -112,12 +108,14 @@ class PendingListenRepository internal constructor(
     initialRecords: List<PendingListen>,
     private val saveRecords: (List<PendingListen>) -> Unit,
 ) {
-    private constructor(store: PendingListenDiskStore, canUpload: (String) -> Boolean) : this(store.load(), store::save) {
+    internal constructor(store: PendingListenStorage, canUpload: (String) -> Boolean) : this(store.load(), store::save) {
+        this.store = store
         this.canUpload = canUpload
     }
     private constructor(context: Context) : this(PendingListenDiskStore(context.applicationContext), { token ->
         AppPreferencesStore(context).load().let { it.listenBrainzEnabled && it.listenBrainzToken == token }
     })
+    private var store: PendingListenStorage? = null
     private val mutationLock = Any()
     private var canUpload: (String) -> Boolean = { true }
     private val uploadMutex = Mutex()
@@ -128,6 +126,8 @@ class PendingListenRepository internal constructor(
 
     val records: StateFlow<List<PendingListen>> = _records.asStateFlow()
     val isUploading: StateFlow<Boolean> = _isUploading.asStateFlow()
+
+    internal val stoppedPlaybackWriter = StoppedPlaybackWriter(::enqueue)
 
     internal fun suspendUploadsForImport() {
         uploadsSuspended = true
@@ -141,7 +141,7 @@ class PendingListenRepository internal constructor(
     }
 
     suspend fun enqueue(record: PendingListen) = withContext(Dispatchers.IO) {
-        mutate { current -> if (current.any { it.id == record.id }) current else current + record }
+        mutate(record.id) { current -> if (current.any { it.id == record.id }) current else current + record }
     }
 
     suspend fun remove(id: String) = withContext(Dispatchers.IO) {
@@ -230,18 +230,24 @@ class PendingListenRepository internal constructor(
     }
 
     private fun update(id: String, transform: (PendingListen) -> PendingListen) {
-        mutate { current -> current.map { if (it.id == id) transform(it) else it } }
+        mutate(id) { current -> current.map { if (it.id == id) transform(it) else it } }
     }
 
     private fun removeImmediately(id: String) {
-        mutate { current -> current.filterNot { it.id == id } }
+        mutate(id) { current -> current.filterNot { it.id == id } }
     }
 
-    private fun mutate(transform: (List<PendingListen>) -> List<PendingListen>) {
+    private fun mutate(changedId: String? = null, transform: (List<PendingListen>) -> List<PendingListen>) {
         synchronized(mutationLock) {
             val updated = transform(_records.value)
             if (updated == _records.value) return
-            saveRecords(updated)
+            val storage = store
+            if (changedId == null || storage == null) {
+                // Imports, rollbacks and explicit clearing replace the complete snapshot.
+                saveRecords(updated)
+            } else {
+                storage.saveRecord(changedId, updated.firstOrNull { it.id == changedId })
+            }
             _records.value = updated
         }
     }
@@ -253,42 +259,6 @@ class PendingListenRepository internal constructor(
         fun get(context: Context): PendingListenRepository = instance ?: synchronized(this) {
             instance ?: PendingListenRepository(context.applicationContext).also { instance = it }
         }
-    }
-}
-
-internal class PendingListenDiskStore(context: Context) {
-    private val directory = File(context.filesDir, STORE_DIRECTORY)
-    private val file = AtomicFile(File(directory, STORE_FILE_NAME))
-
-    fun load(): List<PendingListen> {
-        return try {
-            file.openRead().use { input ->
-                PendingListenJsonCodec.decode(input.bufferedReader(Charsets.UTF_8).readText())
-            }
-        } catch (_: FileNotFoundException) {
-            emptyList()
-        } catch (error: Throwable) {
-            throw IOException("Unable to read pending ListenBrainz records", error)
-        }
-    }
-
-    fun save(records: List<PendingListen>) {
-        if (!directory.exists() && !directory.mkdirs()) {
-            throw IOException("Unable to create the pending ListenBrainz records directory")
-        }
-        val output = file.startWrite()
-        try {
-            output.write(PendingListenJsonCodec.encode(records).toByteArray(Charsets.UTF_8))
-            file.finishWrite(output)
-        } catch (error: Throwable) {
-            file.failWrite(output)
-            throw error
-        }
-    }
-
-    private companion object {
-        const val STORE_DIRECTORY = "listenbrainz"
-        const val STORE_FILE_NAME = "pending-listens.json"
     }
 }
 

@@ -140,13 +140,13 @@ class SystemAudioCastService : Service() {
             recorder.startRecording()
             check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             val pcmFormat = if (format == SystemAudioStreamProfile.HLS_AAC) {
-                SystemAudioStreamServer(address, peers, format, streaming).use { server ->
+                SystemAudioStreamServer(address, peers, format, onFirstAudioWrite = streaming).use { server ->
                     if (!streamHls(recorder, samples, server, events, useWav)) return@withContext R.string.system_audio_renderer_timeout
                 }
                 currentCoroutineContext().ensureActive()
                 SystemAudioStreamProfile.X_WAV
             } else format
-            SystemAudioStreamServer(address, peers, pcmFormat, streaming).use { server ->
+            SystemAudioStreamServer(address, peers, pcmFormat, onFirstAudioWrite = streaming).use { server ->
                 server.start()
                 notifyReady(events, server.uri, pcmFormat)
                 while (currentCoroutineContext().isActive && server.millisSinceLastWrite < RECEIVER_TIMEOUT_MS) {

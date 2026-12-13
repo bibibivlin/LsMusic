@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.util.BitSet
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -24,6 +25,7 @@ internal class SystemAudioStreamServer(
     localAddress: InetAddress,
     private val rendererAddresses: Set<InetAddress>,
     private val format: SystemAudioStreamProfile,
+    private val nanoTime: () -> Long = System::nanoTime,
     private val onFirstAudioWrite: (String) -> Unit = {},
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -33,16 +35,17 @@ internal class SystemAudioStreamServer(
     private val path = "${directory}live.${format.extension}"
     val uri: String = URI("http", null, localAddress.hostAddress, listener.localPort, path, null, null).toASCIIString()
     private val audio = MutableSharedFlow<ByteArray>(extraBufferCapacity = 8, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    @Volatile private var lastWriteNanos = System.nanoTime()
+    @Volatile private var lastWriteNanos = nanoTime()
     private val streaming = AtomicBoolean()
     val hls = if (format == SystemAudioStreamProfile.HLS_AAC) LiveAacPlaylist() else null
+    private val partialSegments = mutableMapOf<Long, BitSet>()
     @Volatile var lastSegmentServed = -1L
         private set
     @Volatile var finishedFiniteStream = false
         private set
 
     val millisSinceLastWrite: Long
-        get() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lastWriteNanos)
+        get() = TimeUnit.NANOSECONDS.toMillis(nanoTime() - lastWriteNanos)
 
     fun start() {
         scope.launch {
@@ -125,7 +128,7 @@ internal class SystemAudioStreamServer(
             val fullStream = prefixEnd == null || length == total
             audio.first { frame ->
                 write(frame)
-                lastWriteNanos = System.nanoTime()
+                lastWriteNanos = nanoTime()
                 if (fullStream) {
                     finishedFiniteStream = total != null && remaining == 0L
                     if (streaming.compareAndSet(false, true)) onFirstAudioWrite(uri)
@@ -164,11 +167,25 @@ internal class SystemAudioStreamServer(
         output.write(headers.toByteArray(Charsets.US_ASCII))
         if (method == "HEAD") return
         output.write(bytes, bounds.first, length)
-        if (sequence != null && length == bytes.size) {
-            lastWriteNanos = System.nanoTime()
+        if (sequence != null) recordSegmentWrite(playlist, sequence, bounds, bytes.size)
+    }
+
+    // A renderer can fetch one segment over several connections. Count each byte
+    // only once and only after the corresponding write has succeeded.
+    private fun recordSegmentWrite(playlist: LiveAacPlaylist, sequence: Long, bounds: IntRange, size: Int) {
+        synchronized(partialSegments) {
+            if (sequence <= lastSegmentServed || playlist.segment(sequence) == null) return
+            partialSegments.keys.removeAll { playlist.segment(it) == null }
+            if (bounds.first != 0 || bounds.last != size - 1) {
+                val coverage = partialSegments.getOrPut(sequence) { BitSet(size) }
+                coverage.set(bounds.first, bounds.last + 1)
+                if (coverage.nextClearBit(0) < size) return
+            }
+            partialSegments.keys.removeAll { it <= sequence }
+            lastWriteNanos = nanoTime()
             lastSegmentServed = sequence
-            if (streaming.compareAndSet(false, true)) onFirstAudioWrite(uri)
         }
+        if (streaming.compareAndSet(false, true)) onFirstAudioWrite(uri)
     }
 
     private fun resourceRange(range: String, size: Int): IntRange? {

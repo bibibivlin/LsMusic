@@ -1,9 +1,12 @@
 package com.linxyi.lsmusic.dlna
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
@@ -45,6 +48,7 @@ import org.jupnp.registry.Registry
 import org.jupnp.support.contentdirectory.callback.Browse
 import org.jupnp.support.contentdirectory.DIDLParser
 import org.jupnp.support.model.BrowseFlag
+import org.jupnp.support.model.BrowseResult
 import org.jupnp.support.model.DIDLContent
 import org.jupnp.support.model.DIDLObject
 import org.jupnp.transport.RouterException
@@ -135,7 +139,7 @@ class DlnaController(context: Context) : AutoCloseable {
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (stopping || closed) return
+            if (stopping || closed || !bound) return
             val upnp = (binder as? LsUpnpService.LocalBinder)?.upnp
             if (upnp == null) {
                 reportServiceError(UiText.Resource(R.string.error_dlna_service_unrecognized))
@@ -155,24 +159,62 @@ class DlnaController(context: Context) : AutoCloseable {
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
-            reportServiceError(UiText.Resource(R.string.error_dlna_service_disconnected))
+            if (bound) reportServiceError(UiText.Resource(R.string.error_dlna_service_disconnected))
         }
     }
 
-    private val networkMonitor = DlnaNetworkMonitor(appContext, mainHandler) { rebind ->
-        recoverySignalPending = true
-        startDiscovery(recovery = true, rebind = rebind)
-    }
+    private var networkMonitor: DlnaNetworkMonitor? = null
 
     init {
+        syncLocalNetworkAccess()
+    }
+
+    /** Called on the main thread at creation, on permission results and after returning from Settings. */
+    internal fun syncLocalNetworkAccess(): Boolean {
+        val granted = Build.VERSION.SDK_INT < 37 ||
+            appContext.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
+        if (stopping || closed) return granted
+        if (!granted) {
+            if (bound) {
+                disconnect()
+                // Keep remembered selections pinned until discovery can actually finish.
+                _snapshot.value = DlnaSnapshot(isSearching = true)
+            }
+            return false
+        }
+        if (bound) return true
+        _snapshot.update { it.copy(isSearching = true, error = null) }
         bound = appContext.bindService(
             Intent(appContext, LsUpnpService::class.java),
             connection,
             Context.BIND_AUTO_CREATE,
         )
-        if (!bound) {
+        if (bound) {
+            networkMonitor = DlnaNetworkMonitor(appContext, mainHandler) { rebind ->
+                if (bound) {
+                    recoverySignalPending = true
+                    startDiscovery(recovery = true, rebind = rebind)
+                }
+            }
+        } else {
             _snapshot.value = DlnaSnapshot(error = UiText.Resource(R.string.error_dlna_control_start))
         }
+        return true
+    }
+
+    private fun disconnect() {
+        discoveryJob?.cancel()
+        discoveryJob = null
+        networkMonitor?.close()
+        networkMonitor = null
+        service?.registry?.removeListener(registryListener)
+        service = null
+        if (bound) appContext.unbindService(connection)
+        bound = false
+        boundLinks = null
+        devices.clear()
+        failedDevices.clear()
+        rawSoapRendererIds.clear()
     }
 
     fun refresh() {
@@ -277,27 +319,36 @@ class DlnaController(context: Context) : AutoCloseable {
             )
         }
         val entries = try {
-            suspendCancellableCoroutine<List<MediaEntry>> { continuation ->
-                val request = upnp.controlPoint.execute(
-                    browseChildren(
-                        server, contentDirectory, objectId,
-                        requestedCount = if (artworkOnly) ALBUM_ARTWORK_BROWSE_LIMIT else null,
-                        onResult = continuation::resume,
-                        onError = { operation, detail ->
-                            if (continuation.isActive) {
-                                continuation.resumeWithException(actionFailure("Browse", operation, detail))
-                            }
-                        },
-                    ),
-                )
-                continuation.invokeOnCancellation { request.cancel(true) }
+            withContext(Dispatchers.Default) {
+                browseDirectory(artworkOnly) { startingIndex, requestedCount ->
+                    if (devices[serverId] !== server || service !== upnp) {
+                        throw browseUnavailable(UiText.Resource(R.string.error_library_unavailable))
+                    }
+                    suspendCancellableCoroutine { continuation ->
+                        val request = upnp.controlPoint.execute(
+                            browseChildren(
+                                server, contentDirectory, objectId, startingIndex, requestedCount,
+                                onResult = continuation::resume,
+                                onError = { operation, detail ->
+                                    if (continuation.isActive) {
+                                        continuation.resumeWithException(actionFailure("Browse", operation, detail))
+                                    }
+                                },
+                            ),
+                        )
+                        continuation.invokeOnCancellation { request.cancel(true) }
+                    }
+                }
             }
         } catch (failure: DlnaRequestException) {
             if (failure.connectionLost && !artworkOnly) connectionFailed(serverId, server)
             throw failure
         }
-        if (devices[serverId] !== server) {
+        if (devices[serverId] !== server || service !== upnp) {
             throw browseUnavailable(UiText.Resource(R.string.error_library_unavailable))
+        }
+        if (entries == null) {
+            throw DlnaRequestException(UiText.Resource(R.string.error_library_incomplete), connectionLost = false)
         }
         if (!artworkOnly) deviceResponded(server)
         return entries
@@ -307,8 +358,9 @@ class DlnaController(context: Context) : AutoCloseable {
         server: RemoteDevice,
         contentDirectory: RemoteService,
         objectId: String,
-        requestedCount: Long?,
-        onResult: (List<MediaEntry>) -> Unit,
+        startingIndex: Long,
+        requestedCount: Long,
+        onResult: (BrowsePage) -> Unit,
         onError: (UpnpResponse?, String) -> Unit,
     ): Browse {
         fun resolveServerUri(value: Any?): String? {
@@ -330,9 +382,16 @@ class DlnaController(context: Context) : AutoCloseable {
             objectId,
             BrowseFlag.DIRECT_CHILDREN,
             "*",
-            0,
+            startingIndex,
             requestedCount,
         ) {
+            private lateinit var page: BrowseResult
+
+            override fun receivedRaw(actionInvocation: ActionInvocation<*>, browseResult: BrowseResult): Boolean {
+                page = browseResult
+                return true
+            }
+
             override fun run() {
                 try {
                     super.run()
@@ -344,7 +403,9 @@ class DlnaController(context: Context) : AutoCloseable {
             }
 
             override fun received(actionInvocation: ActionInvocation<*>, didl: DIDLContent) {
-                val rawDidl = actionInvocation.getOutput("Result")?.value?.toString()
+                val originalItems = if (didl.items.isEmpty()) emptyMap() else {
+                    indexOriginalDidlItems(actionInvocation.getOutput("Result")?.value?.toString())
+                }
                 val folders = didl.containers.map { container ->
                     val artworkCandidates = artworkCandidates(container)
                     val artists = container.getPropertyValues(DIDLObject.Property.UPNP.ARTIST::class.java)
@@ -390,7 +451,7 @@ class DlnaController(context: Context) : AutoCloseable {
                             artists.firstOrNull { it.role.equals("AlbumArtist", ignoreCase = true) }
                                 ?.name.orEmpty()
                         }.ifBlank { item.creator.orEmpty() }
-                    val originalDidlMetadata = extractOriginalItemMetadata(rawDidl, item.id)
+                    val originalDidlMetadata = originalItems[item.id]
                         ?: runCatching { DIDLParser().generate(DIDLContent().apply { addItem(item) }) }
                             .onFailure { Log.w(TAG, "Unable to preserve source DIDL metadata for ${item.id}", it) }
                             .getOrNull()
@@ -423,7 +484,15 @@ class DlnaController(context: Context) : AutoCloseable {
                 }
                 // A null SortCriteria asks the ContentDirectory to use its own default order.
                 // Preserve that order so the UI can offer it alongside client-side album sorting.
-                onResult(folders + tracks)
+                onResult(
+                    BrowsePage(
+                        entries = folders + tracks,
+                        objectIds = folders.map { it.id } + didl.items.map { it.id },
+                        numberReturned = page.countLong,
+                        totalMatches = page.totalMatchesLong,
+                        updateId = page.containerUpdateIDLong,
+                    ),
+                )
             }
 
             override fun updateStatus(status: Status) = Unit
@@ -1178,15 +1247,10 @@ class DlnaController(context: Context) : AutoCloseable {
         if (closed) return
         closed = true
         beginShutdown()
-        networkMonitor.close()
+        disconnect()
         scope.cancel()
-        rawSoapRendererIds.clear()
         commandExecutor.shutdownNow()
         shutdownExecutor.shutdownNow()
-        service?.registry?.removeListener(registryListener)
-        if (bound) appContext.unbindService(connection)
-        bound = false
-        service = null
     }
 
     private fun createDidlMetadata(track: MediaEntry, uri: String): String {
@@ -1208,17 +1272,6 @@ class DlnaController(context: Context) : AutoCloseable {
         """.trimIndent()
     }
 
-    /** Preserves vendor extensions and exact resource attributes from the server-provided item. */
-    private fun extractOriginalItemMetadata(rawDidl: String?, itemId: String): String? {
-        if (rawDidl.isNullOrBlank()) return null
-        val root = Regex("<DIDL-Lite\\b([^>]*)>", RegexOption.IGNORE_CASE).find(rawDidl) ?: return null
-        val item = Regex(
-            "<item\\b(?=[^>]*\\bid\\s*=\\s*[\\\"']${Regex.escape(itemId)}[\\\"'])[^>]*>.*?</item>",
-            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
-        ).find(rawDidl) ?: return null
-        return "<DIDL-Lite${root.groupValues[1]}>${item.value}</DIDL-Lite>"
-    }
-
     private fun xmlEscape(value: String): String = buildString(value.length) {
         value.forEach { char ->
             append(
@@ -1235,7 +1288,6 @@ class DlnaController(context: Context) : AutoCloseable {
     }
 
     companion object {
-        private const val ALBUM_ARTWORK_BROWSE_LIMIT = 8L
         private val CONTENT_DIRECTORY = UDAServiceType("ContentDirectory")
         private val AV_TRANSPORT = UDAServiceType("AVTransport")
         private val CONNECTION_MANAGER = UDAServiceType("ConnectionManager")
