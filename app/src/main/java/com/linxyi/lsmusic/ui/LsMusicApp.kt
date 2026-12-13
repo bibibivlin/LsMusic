@@ -3237,7 +3237,7 @@ internal fun NowPlayingScreen(
             contentWidth >= minTrackInfoWidth + trackInfoSpacing + landscapeControlsWidth
         val sectionSpacing = if (tight) 4.dp else if (compact) 8.dp else 16.dp
         // The repeat button has room for its touch target beyond the visible end of the seek line.
-        val repeatButtonOutset = if (showControlsBesideTrackInfo) 16.dp else 0.dp
+        val repeatButtonOutset = if (showControlsBesideTrackInfo) 17.dp else 0.dp
         val repeatMode = state.playbackOrder.repeatMode
 
         Column(
