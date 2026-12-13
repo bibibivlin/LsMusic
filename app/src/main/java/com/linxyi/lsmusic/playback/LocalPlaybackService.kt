@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -55,7 +56,37 @@ class LocalPlaybackService : MediaSessionService() {
                 }
             }
         })
-        mediaSession = MediaSession.Builder(this, player)
+        // A drag updates the app queue without moving a live ExoPlayer item. Route
+        // system skip commands through that same queue, including shuffle/repeat.
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun seekToNext() = skip(next = true)
+            override fun seekToNextMediaItem() = skip(next = true)
+            override fun seekToPrevious() = skip(next = false)
+            override fun seekToPreviousMediaItem() = skip(next = false)
+
+            // After a drag, the old timeline's last item may now be the first one.
+            override fun getAvailableCommands(): Player.Commands {
+                val commands = super.getAvailableCommands()
+                if (currentMediaItem == null) return commands
+                return commands.buildUpon().addAll(
+                    Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                ).build()
+            }
+
+            override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
+
+            private fun skip(next: Boolean) {
+                val item = currentMediaItem ?: return
+                val owner = item.mediaMetadata.extras?.getString(EXTRA_OWNER) ?: return
+                sendBroadcast(Intent(ACTION_QUEUE_SKIP).setPackage(packageName).apply {
+                    putExtra(EXTRA_OWNER, owner)
+                    putExtra(EXTRA_QUEUE_ID, item.mediaId)
+                    putExtra(EXTRA_NEXT, next)
+                })
+            }
+        }
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(PlaybackNotificationIntent.create(this))
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
@@ -149,6 +180,8 @@ class LocalPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val ACTION_QUEUE_SKIP = "com.linxyi.lsmusic.action.LOCAL_QUEUE_SKIP"
+        const val EXTRA_NEXT = "local_queue_next"
         const val EXTRA_OWNER = "local_playback_owner"
         const val COMMAND_SLEEP_BOUNDARY = "com.linxyi.lsmusic.command.SLEEP_BOUNDARY"
         const val ACTION_SLEEP_BOUNDARY = "com.linxyi.lsmusic.action.SLEEP_BOUNDARY"

@@ -1,16 +1,21 @@
 package com.linxyi.lsmusic.ui
 
 import android.Manifest
+import android.content.ComponentName
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleCallback
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import com.google.common.util.concurrent.ListenableFuture
 import com.linxyi.lsmusic.MainActivity
+import com.linxyi.lsmusic.playback.LocalPlaybackService
 import com.linxyi.lsmusic.dlna.MediaEntry
 import com.linxyi.lsmusic.dlna.RemotePlaybackState
 import kotlinx.coroutines.CoroutineScope
@@ -27,6 +32,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 /** Real Media3 and AlarmManager tests, restricted to a separate app with no user accounts. */
 class PlaybackIntegrationTest {
@@ -153,6 +159,37 @@ class PlaybackIntegrationTest {
         waitFor { vm.uiState.value.positionMs > 150L }
         assertEquals(1, vm.uiState.value.queue.size)
         assertEquals("replacement", vm.uiState.value.currentTrack?.id)
+    }
+
+    @Test
+    fun mediaSessionSkipsFollowDraggedOrderAndSecondaryDisconnectDoesNotStopPlayback() = withPlayback { scenario, vm, track ->
+        lateinit var controls: ListenableFuture<MediaController>
+        scenario.onActivity {
+            vm.selectRenderer(LsMusicViewModel.LOCAL_RENDERER_ID)
+            vm.setClearQueueOnPlay(true)
+            vm.setEnqueueWhilePlaying(false)
+            if (vm.uiState.value.playbackOrder.shuffleEnabled) vm.toggleShuffle()
+            vm.playAll(listOf(track, track.copy(id = "second"), track.copy(id = "third")))
+            controls = MediaController.Builder(context, SessionToken(
+                context, ComponentName(context, LocalPlaybackService::class.java),
+            )).buildAsync()
+        }
+        try {
+            val controller = controls.get(10, TimeUnit.SECONDS)
+            waitFor { vm.uiState.value.positionMs > 150L }
+            scenario.onActivity {
+                vm.moveQueueItem(2, 1)
+                assertEquals(track.id, vm.uiState.value.currentTrack?.id)
+                controller.seekToNext()
+            }
+            waitFor { vm.uiState.value.currentTrack?.id == "third" && vm.uiState.value.positionMs > 150L }
+            scenario.onActivity { controller.seekToPreviousMediaItem() }
+            waitFor { vm.uiState.value.currentTrack?.id == track.id && vm.uiState.value.positionMs > 150L }
+        } finally {
+            scenario.onActivity { MediaController.releaseFuture(controls) }
+        }
+        val position = vm.uiState.value.positionMs
+        waitFor { vm.uiState.value.positionMs > position + 500L }
     }
 
     @Test

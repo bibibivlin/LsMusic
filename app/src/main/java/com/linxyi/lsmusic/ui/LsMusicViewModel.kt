@@ -400,6 +400,14 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
 
     private val remoteMediaCommandReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == LocalPlaybackService.ACTION_QUEUE_SKIP) {
+                if (exiting || restoringData || intent.getStringExtra(LocalPlaybackService.EXTRA_OWNER) != localOwnerId) return
+                val forward = intent.getBooleanExtra(LocalPlaybackService.EXTRA_NEXT, false)
+                if (_uiState.value.canSkipLocally(intent.getStringExtra(LocalPlaybackService.EXTRA_QUEUE_ID), forward)) {
+                    if (forward) next() else previous()
+                }
+                return
+            }
             if (intent.action == LocalPlaybackService.ACTION_SLEEP_BOUNDARY) {
                 val timer = _uiState.value.sleepTimer
                 if (timer.token != intent.getStringExtra(LocalPlaybackService.EXTRA_TIMER_TOKEN)) return
@@ -491,6 +499,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             remoteMediaCommandReceiver,
             IntentFilter(RemotePlaybackService.ACTION_REMOTE_CONTROL).apply {
                 addAction(LocalPlaybackService.ACTION_SLEEP_BOUNDARY)
+                addAction(LocalPlaybackService.ACTION_QUEUE_SKIP)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
