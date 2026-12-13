@@ -13,6 +13,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -125,6 +127,64 @@ class SystemAudioStreamTest {
             assertTrue(response("/3.aac").first.startsWith("HTTP/1.1 404"))
             assertArrayEquals(hls.segment(3), response(segment).second)
             assertTrue(receiving.await(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test fun splitHlsReadsRefreshTimeoutOnlyWhenANewerSegmentIsFullyCovered() {
+        val nowMs = AtomicLong()
+        val starts = AtomicInteger()
+        SystemAudioStreamServer(
+            address,
+            setOf(address),
+            SystemAudioStreamProfile.HLS_AAC,
+            nanoTime = { TimeUnit.MILLISECONDS.toNanos(nowMs.get()) },
+            onFirstAudioWrite = { starts.incrementAndGet() },
+        ).use { server ->
+            server.start()
+            val uri = URI(server.uri)
+            val hls = requireNotNull(server.hls)
+            repeat(4 * LiveAacPlaylist.FRAMES_PER_SEGMENT) { hls.append(byteArrayOf(1, 2, 3)) }
+            val bytes = requireNotNull(hls.segment(1))
+            val half = bytes.size / 2
+
+            fun read(file: String, range: String? = null, method: String = "GET"): ByteArray =
+                request(uri, method, uri.resolve(file).path, range).use { socket ->
+                    val input = DataInputStream(socket.getInputStream())
+                    val status = if (range == null) "200" else "206"
+                    assertTrue(readHeaders(input).startsWith("HTTP/1.1 $status"))
+                    input.readBytes()
+                }
+
+            nowMs.set(12_000)
+            read("live.m3u8")
+            assertTrue(read("1.aac", method = "HEAD").isEmpty())
+            read("0.aac", "bytes=0-$half")
+            repeat(3) {
+                // The sum exceeds the segment size, but all three reads cover the same suffix.
+                assertArrayEquals(bytes.copyOfRange(half, bytes.size), read("1.aac", "bytes=$half-"))
+            }
+            read("1.aac", "bytes=0-${half - 2}")
+            read("1.aac", "bytes=${half - 1}-${half - 1}", method = "HEAD")
+            assertEquals(-1L, server.lastSegmentServed)
+            assertEquals(0, starts.get())
+            assertEquals(12_000L, server.millisSinceLastWrite)
+
+            // An overlapping GET fills the final one-byte hole.
+            read("1.aac", "bytes=${half - 2}-$half")
+            assertEquals(1L, server.lastSegmentServed)
+            assertEquals(1, starts.get())
+            assertEquals(0L, server.millisSinceLastWrite)
+
+            nowMs.set(33_000)
+            read("1.aac")
+            read("0.aac", "bytes=${half + 1}-")
+            read("2.aac", "bytes=0-${half - 1}")
+            assertEquals(1L, server.lastSegmentServed)
+            assertEquals(21_000L, server.millisSinceLastWrite)
+            read("2.aac", "bytes=$half-")
+            assertEquals(2L, server.lastSegmentServed)
+            assertEquals(0L, server.millisSinceLastWrite)
+            assertEquals(1, starts.get())
         }
     }
 
