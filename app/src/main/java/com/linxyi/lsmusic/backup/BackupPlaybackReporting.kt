@@ -6,8 +6,8 @@ import com.linxyi.lsmusic.listenbrainz.PendingListenRepository
 import com.linxyi.lsmusic.listenbrainz.shouldSubmitListen
 import com.linxyi.lsmusic.ui.AppPreferences
 
-/** Finalize against the old reporting rules before applying imported settings. */
-internal fun finishPlaybackForImport(
+/** Finalize once using the settings in effect when playback stopped. */
+internal fun finishEligibleListen(
     tracker: ListenBrainzPlaybackTracker,
     preferences: AppPreferences,
     stoppedAtElapsedMs: Long,
