@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material3.Button
@@ -65,6 +67,8 @@ import com.linxyi.lsmusic.ui.resolve
 import com.linxyi.lsmusic.ui.resolvesToDarkTheme
 import com.linxyi.lsmusic.ui.theme.LsMusicTheme
 
+private const val STATE_PENDING_PLAYBACK = "pending_playback"
+
 class MainActivity : ComponentActivity() {
     private val viewModel: LsMusicViewModel by viewModels()
     private var appliedDarkTheme = false
@@ -80,18 +84,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingPlaybackIntent = savedInstanceState?.getBoolean(STATE_PENDING_PLAYBACK)
+            ?: (intent?.action == PlaybackNotificationIntent.ACTION_OPEN_NOW_PLAYING)
         val startup = (application as LsMusicApplication).storageStartup
         if (startup.state.value != StorageStartup.Phase.READY) {
             setContent { StartupScreen(startup) }
         }
         lifecycleScope.launch {
             startup.state.first { it == StorageStartup.Phase.READY }
-            if (!isFinishing) initializeApp(savedInstanceState == null || pendingPlaybackIntent)
+            if (!isFinishing) initializeApp()
         }
     }
 
     @SuppressLint("InlinedApi")
-    private fun initializeApp(handleIntent: Boolean) {
+    private fun initializeApp() {
         val startupPreferences = AppPreferencesStore(this).load()
         appliedDarkTheme = resolvesToDarkTheme(
             mode = startupPreferences.themeMode,
@@ -105,7 +111,7 @@ class MainActivity : ComponentActivity() {
         )
         initialized = true
         updateGalleryScreen()
-        if (handleIntent) openPlaybackFromIntent(intent)
+        consumePlaybackIntent()
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 viewModel.uiState.collect { state ->
@@ -237,11 +243,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (initialized) openPlaybackFromIntent(intent) else pendingPlaybackIntent = true
+        if (intent.action == PlaybackNotificationIntent.ACTION_OPEN_NOW_PLAYING) {
+            pendingPlaybackIntent = true
+            if (initialized) consumePlaybackIntent()
+        }
     }
 
-    private fun openPlaybackFromIntent(intent: Intent?) {
-        if (intent?.action == PlaybackNotificationIntent.ACTION_OPEN_NOW_PLAYING) {
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_PENDING_PLAYBACK, pendingPlaybackIntent)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun consumePlaybackIntent() {
+        if (pendingPlaybackIntent) {
+            pendingPlaybackIntent = false
             viewModel.setDestination(AppDestination.NOW_PLAYING)
         }
     }
@@ -283,7 +298,7 @@ private fun StartupScreen(startup: StorageStartup) {
     val state by startup.state.collectAsState()
     LsMusicTheme {
         Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
