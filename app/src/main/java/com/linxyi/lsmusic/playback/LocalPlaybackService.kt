@@ -65,13 +65,22 @@ class LocalPlaybackService : MediaSessionService() {
                                 .add(SessionCommand(COMMAND_SLEEP_BOUNDARY, Bundle.EMPTY)).build(),
                         ).build()
 
+                // The queue and alarm live in the owner's ViewModel. When it is finally
+                // cleared, don't leave ExoPlayer repeating its last item indefinitely.
+                override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+                    if (!ownsCurrentItem(controller, player)) return
+                    player.stop()
+                    player.clearMediaItems()
+                    stopSelf()
+                }
+
                 override fun onCustomCommand(
                     session: MediaSession,
                     controller: MediaSession.ControllerInfo,
                     customCommand: SessionCommand,
                     args: Bundle,
                 ): ListenableFuture<SessionResult> {
-                    if (customCommand.customAction != COMMAND_SLEEP_BOUNDARY || controller.uid != applicationInfo.uid) {
+                    if (customCommand.customAction != COMMAND_SLEEP_BOUNDARY || !ownsCurrentItem(controller, player)) {
                         return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
                     }
                     val queueId = args.getString(EXTRA_QUEUE_ID)
@@ -97,6 +106,20 @@ class LocalPlaybackService : MediaSessionService() {
             return START_NOT_STICKY
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun ownsCurrentItem(controller: MediaSession.ControllerInfo, player: Player): Boolean {
+        if (controller.uid != applicationInfo.uid) return false
+        return ownsLocalPlayback(
+            controller.connectionHints.getString(EXTRA_OWNER),
+            player.currentMediaItem?.mediaMetadata?.extras?.getString(EXTRA_OWNER),
+        )
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // MediaSessionService would otherwise keep a playing foreground session alive.
+        pauseAllPlayersAndStopSelf()
+        mediaSession?.player?.clearMediaItems()
     }
 
     override fun onDestroy() {
@@ -126,6 +149,7 @@ class LocalPlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val EXTRA_OWNER = "local_playback_owner"
         const val COMMAND_SLEEP_BOUNDARY = "com.linxyi.lsmusic.command.SLEEP_BOUNDARY"
         const val ACTION_SLEEP_BOUNDARY = "com.linxyi.lsmusic.action.SLEEP_BOUNDARY"
         const val EXTRA_TIMER_TOKEN = "sleep_timer_token"
@@ -134,3 +158,7 @@ class LocalPlaybackService : MediaSessionService() {
         const val ACTION_SHUTDOWN = "com.linxyi.lsmusic.action.SHUTDOWN_LOCAL_PLAYBACK"
     }
 }
+
+/** A controller from a closed task must not stop or rearm a newer playback session. */
+internal fun ownsLocalPlayback(controllerOwner: String?, currentOwner: String?): Boolean =
+    !controllerOwner.isNullOrBlank() && controllerOwner == currentOwner

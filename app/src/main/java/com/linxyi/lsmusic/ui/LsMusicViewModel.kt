@@ -347,10 +347,13 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val queueAddedEvents = _queueAddedEvents.asSharedFlow()
+    private val localOwnerId = UUID.randomUUID().toString()
     private val controllerFuture = MediaController.Builder(
         application,
         SessionToken(application, ComponentName(application, LocalPlaybackService::class.java)),
-    ).buildAsync()
+    ).setConnectionHints(Bundle().apply {
+        putString(LocalPlaybackService.EXTRA_OWNER, localOwnerId)
+    }).buildAsync()
     private var localController: MediaController? = null
     private var pendingLocalPlayback: String? = null
     private var localPlaybackReadyQueueId: String? = null
@@ -2563,6 +2566,7 @@ class LsMusicViewModel(application: Application) : AndroidViewModel(application)
             .setMediaId(queueId)
             .setMediaMetadata(
                 MediaMetadata.Builder()
+                    .setExtras(Bundle().apply { putString(LocalPlaybackService.EXTRA_OWNER, localOwnerId) })
                     .setTitle(track.title)
                     .setArtist(track.creator)
                     .setAlbumTitle(track.album)
