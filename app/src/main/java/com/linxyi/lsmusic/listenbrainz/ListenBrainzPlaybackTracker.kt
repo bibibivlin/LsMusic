@@ -71,8 +71,8 @@ class ListenBrainzPlaybackTracker {
 
         session?.let { active ->
             active.accumulateUntil(elapsedRealtimeMs)
-            active.durationMs = observation.durationMs.takeIf { it > 0L } ?: active.durationMs
             val trackChanged = observedKey != active.key
+            if (!trackChanged && observation.durationMs > 0L) active.durationMs = observation.durationMs
             val stopped = observation.playbackState == RemotePlaybackState.STOPPED
             if (trackChanged || stopped) {
                 if (observation.reportingEnabled) reports += active.finishedReport()

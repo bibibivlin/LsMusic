@@ -109,6 +109,37 @@ class ListenBrainzTest {
     }
 
     @Test
+    fun playbackTracker_usesTheOutgoingDurationWhenSwitchingTracks() {
+        fun checkSwitch(fromMs: Long, toMs: Long, expectedSubmission: Boolean) {
+            val tracker = ListenBrainzPlaybackTracker()
+            val first = observation(RemotePlaybackState.PLAYING, 0L).copy(durationMs = fromMs)
+            val next = first.copy(track = track.copy(id = "next"), playbackGeneration = 2L, durationMs = toMs)
+            tracker.observe(first, 0L, 1_700_000_000L)
+            val reports = tracker.observe(next, 40_000L, 1_700_000_040L)
+            val finished = reports.first() as ListenBrainzPlaybackReport.Finished
+            assertEquals(fromMs, finished.durationMs)
+            assertEquals(40_000L, finished.listenedMs)
+            assertEquals(expectedSubmission, shouldSubmitListen(finished.listenedMs, finished.durationMs, 240, 50))
+            assertEquals(toMs, (reports.last() as ListenBrainzPlaybackReport.NowPlaying).durationMs)
+        }
+
+        checkSwitch(300_000L, 60_000L, expectedSubmission = false)
+        checkSwitch(60_000L, 300_000L, expectedSubmission = true)
+        checkSwitch(0L, 60_000L, expectedSubmission = false)
+    }
+
+    @Test
+    fun playbackTracker_acceptsLateDurationOnlyForTheCurrentGeneration() {
+        val tracker = ListenBrainzPlaybackTracker()
+        val initial = observation(RemotePlaybackState.PLAYING, 0L).copy(durationMs = 0L)
+        tracker.observe(initial, 0L, 1_700_000_000L)
+        tracker.observe(initial.copy(durationMs = 90_000L), 1_000L, 1_700_000_001L)
+        val next = initial.copy(playbackGeneration = 2L, durationMs = 120_000L)
+        val reports = tracker.observe(next, 40_000L, 1_700_000_040L)
+        assertEquals(90_000L, (reports.first() as ListenBrainzPlaybackReport.Finished).durationMs)
+    }
+
+    @Test
     fun playbackTracker_countsOnlyTimeSpentPlaying() {
         val tracker = ListenBrainzPlaybackTracker()
 
